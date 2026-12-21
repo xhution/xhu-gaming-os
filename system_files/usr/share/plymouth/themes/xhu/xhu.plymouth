@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=xhu gaming OS
+Description=Uppstartsskärm för xhu gaming OS
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/xhu
+ScriptFile=/usr/share/plymouth/themes/xhu/xhu.script

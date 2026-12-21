@@ -1,0 +1,8 @@
+{
+    "KPlugin": {
+        "Id": "xhu-gaming",
+        "Name": "xhu gaming",
+        "Authors": [{ "Name": "Joachim Kantola" }],
+        "License": "All rights reserved"
+    }
+}

@@ -1,0 +1,47 @@
+name: Bygg xhu gaming OS
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 4 * * *"   # bygger om varje natt med senaste Bazzite
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: ""
+            base: ghcr.io/ublue-os/bazzite:stable
+          - variant: "-nvidia"
+            base: ghcr.io/ublue-os/bazzite-nvidia:stable
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Frigör diskutrymme
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+
+      - name: Logga in på GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Bygg och ladda upp
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Containerfile
+          build-args: BASE_IMAGE=${{ matrix.base }}
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/xhu-gaming-os${{ matrix.variant }}:latest

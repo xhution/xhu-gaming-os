@@ -1,0 +1,3 @@
+xhu gaming OS
+Byggt på Bazzite – https://github.com/xhution/xhu-gaming-os
+Lägg egna filer i system_files/ så hamnar de på samma plats i systemet.
