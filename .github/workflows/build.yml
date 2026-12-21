@@ -22,29 +22,32 @@ jobs:
             base: ghcr.io/ublue-os/bazzite:stable
           - variant: "-nvidia"
             base: ghcr.io/ublue-os/bazzite-nvidia:stable
+    env:
+      STORE: /mnt/containers
     steps:
       - uses: actions/checkout@v4
 
       - name: Frigör diskutrymme
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
-          sudo docker image prune --all --force
-          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          sudo docker system prune --all --force
+          sudo mkdir -p "$STORE"
+          df -h / /mnt
 
-      - name: Bygg
-        env:
-          BASE: ${{ matrix.base }}
-          VARIANT: ${{ matrix.variant }}
-          OWNER: ${{ github.repository_owner }}
+      - name: Bildnamn
         run: |
-          IMAGE="ghcr.io/${OWNER,,}/xhu-gaming-os${VARIANT}:latest"
-          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
-          sudo podman build --pull=always --build-arg BASE_IMAGE="$BASE" -t "$IMAGE" -f Containerfile .
+          OWNER="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE=ghcr.io/${OWNER}/xhu-gaming-os${{ matrix.variant }}:latest" >> "$GITHUB_ENV"
+
+      - name: Bygg med podman
+        run: |
+          sudo podman --root "$STORE" build \
+            --pull=newer \
+            --build-arg BASE_IMAGE=${{ matrix.base }} \
+            -f Containerfile \
+            -t "$IMAGE" .
 
       - name: Ladda upp
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ACTOR: ${{ github.actor }}
         run: |
-          echo "$TOKEN" | sudo podman login ghcr.io -u "$ACTOR" --password-stdin
-          sudo podman push "$IMAGE"
+          echo "${{ secrets.GITHUB_TOKEN }}" | sudo podman --root "$STORE" login ghcr.io -u "${{ github.actor }}" --password-stdin
+          sudo podman --root "$STORE" push "$IMAGE"
