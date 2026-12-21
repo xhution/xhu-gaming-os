@@ -12,5 +12,4 @@ FROM ${BASE_IMAGE}
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     cp -a /ctx/system_files/. / && \
     bash /ctx/build_files/build.sh && \
-    ostree container commit && \
     bootc container lint
