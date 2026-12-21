@@ -1,59 +1,73 @@
 #!/bin/bash
-# xhu gaming OS – installerar lokal AI: Ollama + xhu AI-chatt (Open WebUI)
+# xhu gaming OS – installationsguide för lokal AI
+#   Ollama + xhu AI-chatt (Open WebUI) + Claude Code som tillval
 # Körs vid första inloggningen eller med: ujust xhu-ai
 set -euo pipefail
+source /usr/share/xhu-gaming-os/ai-common.sh
 
-MODEL="${1:-}"
 CFG="$HOME/.config/containers/systemd"
 DATA="$HOME/.local/share/xhu-ai"
 STATE="$HOME/.config/xhu"
 mkdir -p "$CFG" "$DATA/ollama" "$DATA/webui" "$STATE"
 
-has_gui() { command -v kdialog >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }
+detect_gpu
+echo "==> Hittade: $(gpu_label)"
 
-# --- 1. Välj modell ---
-if [ -z "$MODEL" ]; then
+# --- 1. Vad ska installeras? ---
+WANT_CLAUDE="${XHU_CLAUDE:-ask}"
+WANT_CHAT="yes"
+if [ "$WANT_CLAUDE" = "yes" ]; then
+  WANT_CHAT="${XHU_CHAT:-no}"          # startad från ujust xhu-claude-code
+elif [ "$WANT_CLAUDE" = "ask" ]; then
+  WANT_CLAUDE="no"
   if has_gui; then
-    MODEL=$(kdialog --title "xhu AI" --radiolist "Välj AI-modell:" \
-      llama3.2:3b "Liten – snabb, funkar på de flesta datorer (ca 2 GB)" on \
-      qwen2.5:7b "Mellan – smartare, kräver bra grafikkort (ca 5 GB)" off \
-      gemma3:12b "Stor – bäst svar, kräver kraftigt grafikkort (ca 8 GB)" off) || exit 0
-  else
-    MODEL="llama3.2:3b"
+    SEL=$(kdialog --title "xhu AI – installation" --checklist "Hittade: $(gpu_label)
+
+Vad vill du installera?" \
+      chat "AI-chatt (xhu AI) i webbläsaren" on \
+      claude "Claude Code – kodassistent som körs mot din lokala AI" on) || exit 0
+    [[ "$SEL" == *chat* ]] || WANT_CHAT="no"
+    [[ "$SEL" == *claude* ]] && WANT_CLAUDE="yes"
+    if [ "$WANT_CHAT" = "no" ] && [ "$WANT_CLAUDE" = "no" ]; then exit 0; fi
   fi
 fi
 
-# --- 2. Känn av grafikkort ---
-GPU="cpu"
-if lspci | grep -qi nvidia && command -v nvidia-ctk >/dev/null; then
-  GPU="nvidia"
-  if [ ! -f /etc/cdi/nvidia.yaml ] && [ ! -f /var/run/cdi/nvidia.yaml ]; then
-    echo "Förbereder Nvidia för AI (kan fråga efter ditt lösenord)..."
-    pkexec nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml || GPU="cpu"
-  fi
-elif lspci | grep -Ei 'vga|display|3d' | grep -qiE 'amd|ati'; then
-  GPU="amd"
+# --- 2. Chattmodeller ---
+CHAT_MODELS=""
+if [ "$WANT_CHAT" = "yes" ]; then
+  CHAT_MODELS=$(pick_models "xhu AI – chattmodeller" "Välj en eller flera chattmodeller.
+Den förvalda passar din dator bäst." "${CHAT_MODEL_LIST[@]}") || exit 0
 fi
 
+# --- 3. Kodmodeller för Claude Code (väljs nu så att allt går i ett svep) ---
+CODE_MODELS=""
+if [ "$WANT_CLAUDE" = "yes" ]; then
+  CODE_MODELS=$(pick_models "Claude Code – kodmodeller" "Välj en eller flera kodmodeller för Claude Code.
+Den förvalda passar din dator bäst." "${CODE_MODEL_LIST[@]}") || exit 0
+fi
+
+# --- 4. Grafikkort → rätt Ollama ---
 case "$GPU" in
   nvidia)
-    IMAGE="docker.io/ollama/ollama:latest"
-    DEVICES="AddDevice=nvidia.com/gpu=all"
+    if ! command -v nvidia-ctk >/dev/null; then
+      GPU="cpu"
+    elif [ ! -f /etc/cdi/nvidia.yaml ] && [ ! -f /var/run/cdi/nvidia.yaml ]; then
+      echo "Förbereder Nvidia för AI (kan fråga efter ditt lösenord)..."
+      pkexec nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml || GPU="cpu"
+    fi
     ;;
-  amd)
-    IMAGE="docker.io/ollama/ollama:rocm"
-    DEVICES=$'AddDevice=/dev/kfd\nAddDevice=/dev/dri\nGroupAdd=keep-groups'
-    ;;
-  *)
-    IMAGE="docker.io/ollama/ollama:latest"
-    DEVICES=""
-    ;;
+esac
+case "$GPU" in
+  nvidia) IMAGE="docker.io/ollama/ollama:latest"; DEVICES="AddDevice=nvidia.com/gpu=all" ;;
+  amd)    IMAGE="docker.io/ollama/ollama:rocm";   DEVICES=$'AddDevice=/dev/kfd\nAddDevice=/dev/dri\nGroupAdd=keep-groups' ;;
+  *)      IMAGE="docker.io/ollama/ollama:latest"; DEVICES="" ;;
 esac
 WEBUI_IMAGE="ghcr.io/open-webui/open-webui:main"
 
-echo "==> Grafik: $GPU   Modell: $MODEL"
+CTX_LINE=""
+[ "$WANT_CLAUDE" = "yes" ] && CTX_LINE="Environment=OLLAMA_CONTEXT_LENGTH=32768"
 
-# --- 3. Tjänsterna (startar automatiskt vid inloggning) ---
+# --- 5. Tjänsterna (startar automatiskt vid inloggning) ---
 cat > "$CFG/ollama.container" <<EOF
 [Unit]
 Description=Ollama – lokal AI (xhu gaming OS)
@@ -63,6 +77,7 @@ ContainerName=ollama
 Image=$IMAGE
 Network=host
 Environment=OLLAMA_HOST=127.0.0.1:11434
+$CTX_LINE
 Volume=$DATA/ollama:/root/.ollama:Z
 $DEVICES
 AutoUpdate=registry
@@ -75,6 +90,7 @@ TimeoutStartSec=900
 WantedBy=default.target
 EOF
 
+if [ "$WANT_CHAT" = "yes" ]; then
 cat > "$CFG/xhu-ai-chat.container" <<EOF
 [Unit]
 Description=xhu AI-chatt (Open WebUI)
@@ -98,34 +114,31 @@ TimeoutStartSec=900
 [Install]
 WantedBy=default.target
 EOF
+fi
 
-# --- 4. Hämta och starta ---
+# --- 6. Hämta och starta ---
 echo "==> Hämtar AI-programmen (första gången tar det en stund)..."
 podman pull "$IMAGE"
-podman pull "$WEBUI_IMAGE"
+[ "$WANT_CHAT" = "yes" ] && podman pull "$WEBUI_IMAGE"
 
 systemctl --user daemon-reload
 systemctl --user restart ollama.service
-systemctl --user restart xhu-ai-chat.service
+[ "$WANT_CHAT" = "yes" ] && systemctl --user restart xhu-ai-chat.service
 
 echo "==> Väntar på att AI:n startar..."
-for _ in $(seq 1 60); do
-  curl -fs http://127.0.0.1:11434 >/dev/null && break
-  sleep 2
+wait_for http://127.0.0.1:11434 120 || { echo "Ollama startade inte – kolla: systemctl --user status ollama"; exit 1; }
+
+for m in $CHAT_MODELS; do
+  echo "==> Laddar ner chattmodellen $m..."
+  podman exec ollama ollama pull "$m"
 done
 
-echo "==> Laddar ner modellen $MODEL..."
-podman exec ollama ollama pull "$MODEL"
-
-echo "==> Väntar på chatten..."
-for _ in $(seq 1 90); do
-  curl -fs http://127.0.0.1:3000 >/dev/null && break
-  sleep 2
-done
-
-# --- 5. Genväg i menyn och på skrivbordet ---
-mkdir -p "$HOME/.local/share/applications"
-cat > "$HOME/.local/share/applications/xhu-ai.desktop" <<EOF
+# --- 7. Chatt-genväg ---
+if [ "$WANT_CHAT" = "yes" ]; then
+  echo "==> Väntar på chatten..."
+  wait_for http://127.0.0.1:3000 180 || true
+  mkdir -p "$HOME/.local/share/applications"
+  cat > "$HOME/.local/share/applications/xhu-ai.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=xhu AI
@@ -134,38 +147,35 @@ Exec=xdg-open http://localhost:3000
 Icon=xhu-gaming-os
 Categories=Utility;
 EOF
-if [ -d "$HOME/Desktop" ]; then
-  cp "$HOME/.local/share/applications/xhu-ai.desktop" "$HOME/Desktop/"
-  chmod +x "$HOME/Desktop/xhu-ai.desktop"
-fi
-
-touch "$STATE/ai-installed"
-
-# --- 6. Claude Code som tillval ---
-WANT_CLAUDE="${XHU_CLAUDE:-ask}"
-if [ "$WANT_CLAUDE" = "ask" ]; then
-  WANT_CLAUDE="no"
-  if has_gui && kdialog --title "xhu AI" --yes-label "Ja, installera" --no-label "Nej tack" --yesno "Vill du även installera Claude Code?
-
-Claude Code är en kodassistent i terminalen. Den kopplas till din lokala AI, så den fungerar utan konto.
-
-Du kan också lägga till den senare med:
-ujust xhu-claude-code"; then
-    WANT_CLAUDE="yes"
+  if [ -d "$HOME/Desktop" ]; then
+    cp "$HOME/.local/share/applications/xhu-ai.desktop" "$HOME/Desktop/"
+    chmod +x "$HOME/Desktop/xhu-ai.desktop"
   fi
-fi
-if [ "$WANT_CLAUDE" = "yes" ]; then
-  /usr/bin/xhu-claude-code-setup || echo "Claude Code kunde inte installeras – prova igen med: ujust xhu-claude-code"
+  touch "$STATE/ai-installed"
 fi
 
+# --- 8. Claude Code ---
+if [ "$WANT_CLAUDE" = "yes" ]; then
+  # shellcheck disable=SC2086
+  /usr/bin/xhu-claude-code-setup $CODE_MODELS || echo "Claude Code kunde inte installeras – prova igen med: ujust xhu-claude-code"
+fi
+
+# --- Klart ---
 echo
-echo "Klart! Öppna 'xhu AI' i menyn eller gå till http://localhost:3000"
-echo "Ollama-API (för t.ex. OpenCode): http://127.0.0.1:11434"
-echo "Ollama i terminalen: xhu-ollama list"
+echo "================ Klart! ================"
+[ "$WANT_CHAT" = "yes" ]   && echo "xhu AI-chatt:   http://localhost:3000  (även i menyn)"
+[ "$WANT_CLAUDE" = "yes" ] && echo "Claude Code:    claude-local  (även i menyn)"
+echo "Ollama-API:     http://127.0.0.1:11434"
+echo "Fler modeller:  xhu-ollama pull <modell>"
 
 if has_gui; then
-  kdialog --title "xhu AI" --msgbox "Lokal AI är installerad!
+  MSG="Lokal AI är installerad!"
+  [ "$WANT_CHAT" = "yes" ]   && MSG="$MSG
 
-Öppna 'xhu AI' i menyn eller på skrivbordet."
-  xdg-open http://localhost:3000 >/dev/null 2>&1 || true
+• xhu AI – chatten finns i menyn och på skrivbordet"
+  [ "$WANT_CLAUDE" = "yes" ] && MSG="$MSG
+• Claude Code (lokal) – finns i menyn, eller skriv claude-local i terminalen"
+  kdialog --title "xhu AI" --msgbox "$MSG"
+  [ "$WANT_CHAT" = "yes" ] && { xdg-open http://localhost:3000 >/dev/null 2>&1 || true; }
 fi
+exit 0
