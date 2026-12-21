@@ -1,0 +1,153 @@
+#!/bin/bash
+# xhu gaming OS – installerar lokal AI: Ollama + xhu AI-chatt (Open WebUI)
+# Körs vid första inloggningen eller med: ujust xhu-ai
+set -euo pipefail
+
+MODEL="${1:-}"
+CFG="$HOME/.config/containers/systemd"
+DATA="$HOME/.local/share/xhu-ai"
+STATE="$HOME/.config/xhu"
+mkdir -p "$CFG" "$DATA/ollama" "$DATA/webui" "$STATE"
+
+has_gui() { command -v kdialog >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }
+
+# --- 1. Välj modell ---
+if [ -z "$MODEL" ]; then
+  if has_gui; then
+    MODEL=$(kdialog --title "xhu AI" --radiolist "Välj AI-modell:" \
+      llama3.2:3b "Liten – snabb, funkar på de flesta datorer (ca 2 GB)" on \
+      qwen2.5:7b "Mellan – smartare, kräver bra grafikkort (ca 5 GB)" off \
+      gemma3:12b "Stor – bäst svar, kräver kraftigt grafikkort (ca 8 GB)" off) || exit 0
+  else
+    MODEL="llama3.2:3b"
+  fi
+fi
+
+# --- 2. Känn av grafikkort ---
+GPU="cpu"
+if lspci | grep -qi nvidia && command -v nvidia-ctk >/dev/null; then
+  GPU="nvidia"
+  if [ ! -f /etc/cdi/nvidia.yaml ] && [ ! -f /var/run/cdi/nvidia.yaml ]; then
+    echo "Förbereder Nvidia för AI (kan fråga efter ditt lösenord)..."
+    pkexec nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml || GPU="cpu"
+  fi
+elif lspci | grep -Ei 'vga|display|3d' | grep -qiE 'amd|ati'; then
+  GPU="amd"
+fi
+
+case "$GPU" in
+  nvidia)
+    IMAGE="docker.io/ollama/ollama:latest"
+    DEVICES="AddDevice=nvidia.com/gpu=all"
+    ;;
+  amd)
+    IMAGE="docker.io/ollama/ollama:rocm"
+    DEVICES=$'AddDevice=/dev/kfd\nAddDevice=/dev/dri\nGroupAdd=keep-groups'
+    ;;
+  *)
+    IMAGE="docker.io/ollama/ollama:latest"
+    DEVICES=""
+    ;;
+esac
+WEBUI_IMAGE="ghcr.io/open-webui/open-webui:main"
+
+echo "==> Grafik: $GPU   Modell: $MODEL"
+
+# --- 3. Tjänsterna (startar automatiskt vid inloggning) ---
+cat > "$CFG/ollama.container" <<EOF
+[Unit]
+Description=Ollama – lokal AI (xhu gaming OS)
+
+[Container]
+ContainerName=ollama
+Image=$IMAGE
+Network=host
+Environment=OLLAMA_HOST=127.0.0.1:11434
+Volume=$DATA/ollama:/root/.ollama:Z
+$DEVICES
+AutoUpdate=registry
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target
+EOF
+
+cat > "$CFG/xhu-ai-chat.container" <<EOF
+[Unit]
+Description=xhu AI-chatt (Open WebUI)
+After=ollama.service
+
+[Container]
+ContainerName=xhu-ai-chat
+Image=$WEBUI_IMAGE
+Network=host
+Environment=PORT=3000
+Environment=OLLAMA_BASE_URL=http://127.0.0.1:11434
+Environment=WEBUI_AUTH=False
+Environment="WEBUI_NAME=xhu AI"
+Volume=$DATA/webui:/app/backend/data:Z
+AutoUpdate=registry
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target
+EOF
+
+# --- 4. Hämta och starta ---
+echo "==> Hämtar AI-programmen (första gången tar det en stund)..."
+podman pull "$IMAGE"
+podman pull "$WEBUI_IMAGE"
+
+systemctl --user daemon-reload
+systemctl --user restart ollama.service
+systemctl --user restart xhu-ai-chat.service
+
+echo "==> Väntar på att AI:n startar..."
+for _ in $(seq 1 60); do
+  curl -fs http://127.0.0.1:11434 >/dev/null && break
+  sleep 2
+done
+
+echo "==> Laddar ner modellen $MODEL..."
+podman exec ollama ollama pull "$MODEL"
+
+echo "==> Väntar på chatten..."
+for _ in $(seq 1 90); do
+  curl -fs http://127.0.0.1:3000 >/dev/null && break
+  sleep 2
+done
+
+# --- 5. Genväg i menyn och på skrivbordet ---
+mkdir -p "$HOME/.local/share/applications"
+cat > "$HOME/.local/share/applications/xhu-ai.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=xhu AI
+Comment=Din lokala AI-chatt
+Exec=xdg-open http://localhost:3000
+Icon=xhu-gaming-os
+Categories=Utility;
+EOF
+if [ -d "$HOME/Desktop" ]; then
+  cp "$HOME/.local/share/applications/xhu-ai.desktop" "$HOME/Desktop/"
+  chmod +x "$HOME/Desktop/xhu-ai.desktop"
+fi
+
+touch "$STATE/ai-installed"
+echo
+echo "Klart! Öppna 'xhu AI' i menyn eller gå till http://localhost:3000"
+echo "Ollama-API (för t.ex. OpenCode): http://127.0.0.1:11434"
+echo "Ollama i terminalen: xhu-ollama list"
+
+if has_gui; then
+  kdialog --title "xhu AI" --msgbox "Lokal AI är installerad!
+
+Öppna 'xhu AI' i menyn eller på skrivbordet."
+  xdg-open http://localhost:3000 >/dev/null 2>&1 || true
+fi

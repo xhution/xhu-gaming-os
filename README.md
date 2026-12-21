@@ -25,6 +25,15 @@ Ett gaming-OS byggt på [Bazzite](https://bazzite.gg).
 
 Byta logga? Ersätt PNG-filerna med nya i samma storlek.
 
+## Lokal AI
+Första gången du loggar in får du frågan om du vill installera lokal AI.
+Du får då Ollama + en färdig AI-chatt (**xhu AI**, http://localhost:3000), anpassad efter ditt grafikkort (Nvidia, AMD eller processor).
+
+- Installera senare: `ujust xhu-ai`
+- Ta bort: `ujust xhu-ai-remove`
+- Ollama i terminalen: `xhu-ollama list`
+- API för t.ex. OpenCode: `http://127.0.0.1:11434`
+
 ## Anpassa
 - `build_files/build.sh` – installera/ta bort program, ändra inställningar
 - `system_files/` – egna filer (bakgrunder, configs) kopieras in i systemet

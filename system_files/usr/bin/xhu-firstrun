@@ -1,0 +1,18 @@
+#!/bin/bash
+# xhu gaming OS – välkomstfråga vid första inloggningen
+STATE="$HOME/.config/xhu"
+mkdir -p "$STATE"
+[ -f "$STATE/firstrun-done" ] && exit 0
+touch "$STATE/firstrun-done"
+
+# Vänta tills skrivbordet har laddat klart
+sleep 8
+
+if kdialog --title "Välkommen till xhu gaming OS" --yes-label "Installera" --no-label "Inte nu" --yesno "Vill du installera lokal AI?
+
+Du får Ollama och en färdig AI-chatt (xhu AI) som körs helt på din egen dator.
+
+Du kan också göra det senare med kommandot:
+ujust xhu-ai"; then
+  konsole --hold -e /usr/bin/xhu-ai-setup
+fi

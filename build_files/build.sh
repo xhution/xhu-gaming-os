@@ -20,6 +20,11 @@ KVER="$(ls /usr/lib/modules | sort -V | tail -n 1)"
 dracut --no-hostonly --kver "$KVER" --reproducible --add ostree -f "/usr/lib/modules/$KVER/initramfs.img"
 chmod 0600 "/usr/lib/modules/$KVER/initramfs.img"
 
+# --- Lokal AI: verktyg och ujust-kommandon ---
+chmod 0755 /usr/bin/xhu-ai-setup /usr/bin/xhu-firstrun /usr/bin/xhu-ollama
+mkdir -p /usr/share/ublue-os/just
+cat /usr/share/xhu-gaming-os/xhu.just >> /usr/share/ublue-os/just/60-custom.just
+
 # --- Extra program ---
 dnf5 install -y htop
 

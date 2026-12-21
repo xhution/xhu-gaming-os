@@ -1,0 +1,3 @@
+#!/bin/bash
+# Kör ollama-kommandon i xhu AI, t.ex: xhu-ollama list / xhu-ollama run llama3.2:3b
+exec podman exec -it ollama ollama "$@"
