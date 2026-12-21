@@ -13,6 +13,7 @@ sed -i '/^LOGO=/d' /usr/lib/os-release
 echo 'LOGO=xhu-gaming-os' >> /usr/lib/os-release
 
 # --- Uppstartsskärm (Plymouth) ---
+dnf5 install -y plymouth-plugin-script
 plymouth-set-default-theme xhu
 # Bygg om initramfs så att uppstartsskärmen syns direkt vid boot
 KVER="$(ls /usr/lib/modules | sort -V | tail -n 1)"
