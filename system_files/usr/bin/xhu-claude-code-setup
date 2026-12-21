@@ -1,0 +1,80 @@
+#!/bin/bash
+# xhu gaming OS – installerar Claude Code och kopplar den till den lokala AI:n (Ollama)
+# Körs från xhu-ai-setup eller med: ujust xhu-claude-code
+set -euo pipefail
+
+CFG="$HOME/.config/containers/systemd/ollama.container"
+has_gui() { command -v kdialog >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }
+
+# Lokal AI måste finnas först
+if [ ! -f "$CFG" ]; then
+  echo "Lokal AI är inte installerad än – installerar den först."
+  exec env XHU_CLAUDE=yes /usr/bin/xhu-ai-setup
+fi
+
+# --- 1. Välj kodmodell (måste klara verktyg/tool calling) ---
+CODE_MODEL="${1:-}"
+if [ -z "$CODE_MODEL" ]; then
+  if has_gui; then
+    CODE_MODEL=$(kdialog --title "Claude Code (lokal)" --radiolist "Välj kodmodell för Claude Code:" \
+      qwen3:8b "Liten – funkar på de flesta datorer (ca 5 GB)" on \
+      gpt-oss:20b "Mellan – bättre på kod, kräver 16 GB grafikminne (ca 13 GB)" off \
+      qwen3-coder:30b "Stor – bäst på kod, kräver kraftig dator (ca 19 GB)" off) || exit 0
+  else
+    CODE_MODEL="qwen3:8b"
+  fi
+fi
+
+# --- 2. Längre minne per samtal (Claude Code skickar mycket text) ---
+if ! grep -q OLLAMA_CONTEXT_LENGTH "$CFG"; then
+  sed -i '/^Environment=OLLAMA_HOST=/a Environment=OLLAMA_CONTEXT_LENGTH=32768' "$CFG"
+  systemctl --user daemon-reload
+  systemctl --user restart ollama.service
+fi
+for _ in $(seq 1 60); do
+  curl -fs http://127.0.0.1:11434 >/dev/null && break
+  sleep 2
+done
+
+# --- 3. Installera Claude Code (officiella installationen, hamnar i ~/.local/bin) ---
+if [ ! -x "$HOME/.local/bin/claude" ]; then
+  echo "==> Installerar Claude Code..."
+  curl -fsSL https://claude.ai/install.sh | bash
+fi
+
+# --- 4. Hämta kodmodellen ---
+echo "==> Laddar ner kodmodellen $CODE_MODEL..."
+podman exec ollama ollama pull "$CODE_MODEL"
+
+# --- 5. claude-local: Claude Code mot den lokala AI:n ---
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/claude-local" <<EOF
+#!/bin/bash
+# Claude Code mot din lokala AI (Ollama).
+# Vanliga 'claude' använder fortfarande ditt Anthropic-konto.
+# Byt modell tillfälligt: XHU_CODE_MODEL=gpt-oss:20b claude-local
+export ANTHROPIC_BASE_URL=http://127.0.0.1:11434
+export ANTHROPIC_AUTH_TOKEN=ollama
+export ANTHROPIC_API_KEY=""
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+exec "\$HOME/.local/bin/claude" --model "\${XHU_CODE_MODEL:-$CODE_MODEL}" "\$@"
+EOF
+chmod +x "$HOME/.local/bin/claude-local"
+
+# --- 6. Genväg i menyn ---
+mkdir -p "$HOME/.local/share/applications"
+cat > "$HOME/.local/share/applications/claude-code-local.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Claude Code (lokal)
+Comment=Kodassistent som körs mot din lokala AI
+Exec=konsole --workdir $HOME -e $HOME/.local/bin/claude-local
+Icon=utilities-terminal
+Categories=Development;
+EOF
+
+touch "$HOME/.config/xhu/claude-code-installed"
+echo
+echo "Claude Code är klar!"
+echo "  claude-local  = Claude Code med din lokala AI ($CODE_MODEL)"
+echo "  claude        = Claude Code med ditt Anthropic-konto"

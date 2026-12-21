@@ -10,7 +10,7 @@ sleep 8
 
 if kdialog --title "Välkommen till xhu gaming OS" --yes-label "Installera" --no-label "Inte nu" --yesno "Vill du installera lokal AI?
 
-Du får Ollama och en färdig AI-chatt (xhu AI) som körs helt på din egen dator.
+Du får Ollama, en färdig AI-chatt (xhu AI) och kan välja till Claude Code – allt körs på din egen dator.
 
 Du kan också göra det senare med kommandot:
 ujust xhu-ai"; then

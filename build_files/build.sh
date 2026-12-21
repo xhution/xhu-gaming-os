@@ -21,7 +21,7 @@ dracut --no-hostonly --kver "$KVER" --reproducible --add ostree -f "/usr/lib/mod
 chmod 0600 "/usr/lib/modules/$KVER/initramfs.img"
 
 # --- Lokal AI: verktyg och ujust-kommandon ---
-chmod 0755 /usr/bin/xhu-ai-setup /usr/bin/xhu-firstrun /usr/bin/xhu-ollama
+chmod 0755 /usr/bin/xhu-ai-setup /usr/bin/xhu-claude-code-setup /usr/bin/xhu-firstrun /usr/bin/xhu-ollama
 mkdir -p /usr/share/ublue-os/just
 cat /usr/share/xhu-gaming-os/xhu.just >> /usr/share/ublue-os/just/60-custom.just
 

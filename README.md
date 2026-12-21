@@ -30,6 +30,7 @@ Första gången du loggar in får du frågan om du vill installera lokal AI.
 Du får då Ollama + en färdig AI-chatt (**xhu AI**, http://localhost:3000), anpassad efter ditt grafikkort (Nvidia, AMD eller processor).
 
 - Installera senare: `ujust xhu-ai`
+- Claude Code mot lokala AI:n: `ujust xhu-claude-code`, starta med `claude-local`
 - Ta bort: `ujust xhu-ai-remove`
 - Ollama i terminalen: `xhu-ollama list`
 - API för t.ex. OpenCode: `http://127.0.0.1:11434`

@@ -140,6 +140,24 @@ if [ -d "$HOME/Desktop" ]; then
 fi
 
 touch "$STATE/ai-installed"
+
+# --- 6. Claude Code som tillval ---
+WANT_CLAUDE="${XHU_CLAUDE:-ask}"
+if [ "$WANT_CLAUDE" = "ask" ]; then
+  WANT_CLAUDE="no"
+  if has_gui && kdialog --title "xhu AI" --yes-label "Ja, installera" --no-label "Nej tack" --yesno "Vill du även installera Claude Code?
+
+Claude Code är en kodassistent i terminalen. Den kopplas till din lokala AI, så den fungerar utan konto.
+
+Du kan också lägga till den senare med:
+ujust xhu-claude-code"; then
+    WANT_CLAUDE="yes"
+  fi
+fi
+if [ "$WANT_CLAUDE" = "yes" ]; then
+  /usr/bin/xhu-claude-code-setup || echo "Claude Code kunde inte installeras – prova igen med: ujust xhu-claude-code"
+fi
+
 echo
 echo "Klart! Öppna 'xhu AI' i menyn eller gå till http://localhost:3000"
 echo "Ollama-API (för t.ex. OpenCode): http://127.0.0.1:11434"

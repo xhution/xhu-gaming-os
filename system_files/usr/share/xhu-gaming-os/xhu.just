@@ -4,10 +4,15 @@
 xhu-ai:
     /usr/bin/xhu-ai-setup
 
+# Installera Claude Code kopplad till den lokala AI:n
+xhu-claude-code:
+    /usr/bin/xhu-claude-code-setup
+
 # Ta bort lokal AI (modellerna sparas tills du tar bort mappen)
 xhu-ai-remove:
     systemctl --user stop xhu-ai-chat.service ollama.service || true
     rm -f ~/.config/containers/systemd/ollama.container ~/.config/containers/systemd/xhu-ai-chat.container
     rm -f ~/.local/share/applications/xhu-ai.desktop ~/Desktop/xhu-ai.desktop ~/.config/xhu/ai-installed
+    rm -f ~/.local/bin/claude-local ~/.local/share/applications/claude-code-local.desktop ~/.config/xhu/claude-code-installed
     systemctl --user daemon-reload
     echo "Lokal AI borttagen. Modellerna ligger kvar i ~/.local/share/xhu-ai – ta bort mappen för att frigöra plats."
