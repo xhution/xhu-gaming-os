@@ -21,7 +21,10 @@ dracut --no-hostonly --kver "$KVER" --reproducible --add ostree -f "/usr/lib/mod
 chmod 0600 "/usr/lib/modules/$KVER/initramfs.img"
 
 # --- Lokal AI: verktyg och ujust-kommandon ---
-chmod 0755 /usr/bin/xhu-ai-setup /usr/bin/xhu-claude-code-setup /usr/bin/xhu-firstrun /usr/bin/xhu-ollama
+chmod 0755 /usr/bin/xhu-ai-setup /usr/bin/xhu-claude-code-setup /usr/bin/xhu-firstrun /usr/bin/xhu-ollama /usr/bin/xhu-ai-installer
+# Den grafiska installationsguiden (Qt) + typsnittet Inter
+dnf5 install -y python3-pyqt6
+dnf5 install -y rsms-inter-fonts || echo "VARNING: Inter-typsnittet kunde inte installeras – guiden använder systemets typsnitt" 
 mkdir -p /usr/share/ublue-os/just
 cat /usr/share/xhu-gaming-os/xhu.just >> /usr/share/ublue-os/just/60-custom.just
 

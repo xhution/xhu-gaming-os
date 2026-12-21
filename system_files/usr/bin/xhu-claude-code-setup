@@ -45,10 +45,12 @@ if [ ! -x "$HOME/.local/bin/claude" ]; then
 fi
 
 # --- 4. Hämta kodmodellerna ---
-for m in $CODE_MODELS; do
-  echo "==> Laddar ner kodmodellen $m..."
-  podman exec ollama ollama pull "$m"
-done
+if [ "${XHU_SKIP_PULL:-0}" != "1" ]; then
+  for m in $CODE_MODELS; do
+    echo "==> Laddar ner kodmodellen $m..."
+    python3 /usr/share/xhu-gaming-os/ollama-pull.py "$m" | grep -v '^@@'
+  done
+fi
 
 # --- 5. claude-local: Claude Code mot den lokala AI:n ---
 mkdir -p "$HOME/.local/bin"

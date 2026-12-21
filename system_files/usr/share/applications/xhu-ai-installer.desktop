@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=xhu AI – installation
+Comment=Installera lokal AI, AI-chatt och Claude Code
+Exec=/usr/bin/xhu-ai-installer
+Icon=xhu-gaming-os
+Categories=System;Settings;

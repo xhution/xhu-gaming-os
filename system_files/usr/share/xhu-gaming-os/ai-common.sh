@@ -24,6 +24,17 @@ detect_gpu() {
   return 0
 }
 
+gpu_name() {
+  local n=""
+  if [ "$GPU" = "nvidia" ] && command -v nvidia-smi >/dev/null; then
+    n=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n 1)
+  fi
+  if [ -z "$n" ]; then
+    n=$(lspci | grep -Ei 'vga|display|3d' | head -n 1 | sed -E 's/^[^:]*: [^:]*: //; s/ \(rev [0-9a-f]+\)$//')
+  fi
+  echo "${n:-Okänt grafikkort}"
+}
+
 gpu_label() {
   if [ "$VRAM" -eq 0 ]; then
     echo "inget grafikkort för AI – körs på processorn"
@@ -50,7 +61,7 @@ pick_models() {
   done
   [ -z "$best" ] && best=$first
 
-  if ! has_gui; then echo "$best"; return 0; fi
+  if ! has_gui || [ "${XHU_FORCE_TEXT:-0}" = "1" ]; then echo "$best"; return 0; fi
 
   local args=() state mark
   for item in "$@"; do

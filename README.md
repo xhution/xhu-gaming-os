@@ -26,7 +26,7 @@ Ett gaming-OS byggt på [Bazzite](https://bazzite.gg).
 Byta logga? Ersätt PNG-filerna med nya i samma storlek.
 
 ## Lokal AI
-Första gången du loggar in får du frågan om du vill installera lokal AI.
+Första gången du loggar in öppnas guiden **xhu AI – installation** (finns även i menyn).
 Du får då Ollama + en färdig AI-chatt (**xhu AI**, http://localhost:3000), anpassad efter ditt grafikkort (Nvidia, AMD eller processor).
 
 - Installera senare: `ujust xhu-ai`

@@ -1,9 +1,22 @@
 #!/bin/bash
-# xhu gaming OS – installationsguide för lokal AI
+# xhu gaming OS – installation av lokal AI
 #   Ollama + xhu AI-chatt (Open WebUI) + Claude Code som tillval
-# Körs vid första inloggningen eller med: ujust xhu-ai
+#
+#   xhu-ai-setup                    öppnar den grafiska guiden (eller frågar i terminalen)
+#   xhu-ai-setup --noninteractive   motorn som guiden kör. Styrs med:
+#       XHU_CHAT=yes|no  XHU_CLAUDE=yes|no  XHU_CHAT_MODELS="..."  XHU_CODE_MODELS="..."
+#     och skriver statusrader: @@PLAN nyckel|vikt|text, @@STEP nyckel, @@PULL modell klart totalt,
+#     @@DONE, @@ERROR text
 set -euo pipefail
 source /usr/share/xhu-gaming-os/ai-common.sh
+
+NONINT=0
+[ "${1:-}" = "--noninteractive" ] && NONINT=1
+
+# --- Grafisk guide om den finns ---
+if [ "$NONINT" = "0" ] && has_gui && [ "${XHU_NO_GUI:-0}" != "1" ] && python3 -c 'import PyQt6' 2>/dev/null; then
+  exec /usr/bin/xhu-ai-installer
+fi
 
 CFG="$HOME/.config/containers/systemd"
 DATA="$HOME/.local/share/xhu-ai"
@@ -11,42 +24,73 @@ STATE="$HOME/.config/xhu"
 mkdir -p "$CFG" "$DATA/ollama" "$DATA/webui" "$STATE"
 
 detect_gpu
-echo "==> Hittade: $(gpu_label)"
+echo "==> Hittade: $(gpu_name) – $(gpu_label)"
 
-# --- 1. Vad ska installeras? ---
-WANT_CLAUDE="${XHU_CLAUDE:-ask}"
-WANT_CHAT="yes"
-if [ "$WANT_CLAUDE" = "yes" ]; then
-  WANT_CHAT="${XHU_CHAT:-no}"          # startad från ujust xhu-claude-code
-elif [ "$WANT_CLAUDE" = "ask" ]; then
-  WANT_CLAUDE="no"
-  if has_gui; then
-    SEL=$(kdialog --title "xhu AI – installation" --checklist "Hittade: $(gpu_label)
+# --- 1. Val ---
+if [ "$NONINT" = "1" ]; then
+  WANT_CHAT="${XHU_CHAT:-yes}"
+  WANT_CLAUDE="${XHU_CLAUDE:-no}"
+  CHAT_MODELS="${XHU_CHAT_MODELS:-}"
+  CODE_MODELS="${XHU_CODE_MODELS:-}"
+  if [ "$WANT_CHAT" = "yes" ] && [ -z "$CHAT_MODELS" ]; then
+    CHAT_MODELS=$(XHU_FORCE_TEXT=1 pick_models x x "${CHAT_MODEL_LIST[@]}")
+  fi
+  if [ "$WANT_CLAUDE" = "yes" ] && [ -z "$CODE_MODELS" ]; then
+    CODE_MODELS=$(XHU_FORCE_TEXT=1 pick_models x x "${CODE_MODEL_LIST[@]}")
+  fi
+else
+  # Reservläge utan grafisk guide: dialogrutor (eller standardval i ren terminal)
+  WANT_CLAUDE="${XHU_CLAUDE:-ask}"
+  WANT_CHAT="yes"
+  if [ "$WANT_CLAUDE" = "yes" ]; then
+    WANT_CHAT="${XHU_CHAT:-no}"
+  elif [ "$WANT_CLAUDE" = "ask" ]; then
+    WANT_CLAUDE="no"
+    if has_gui; then
+      SEL=$(kdialog --title "xhu AI – installation" --checklist "Hittade: $(gpu_label)
 
 Vad vill du installera?" \
-      chat "AI-chatt (xhu AI) i webbläsaren" on \
-      claude "Claude Code – kodassistent som körs mot din lokala AI" on) || exit 0
-    [[ "$SEL" == *chat* ]] || WANT_CHAT="no"
-    [[ "$SEL" == *claude* ]] && WANT_CLAUDE="yes"
-    if [ "$WANT_CHAT" = "no" ] && [ "$WANT_CLAUDE" = "no" ]; then exit 0; fi
+        chat "AI-chatt (xhu AI) i webbläsaren" on \
+        claude "Claude Code – kodassistent som körs mot din lokala AI" on) || exit 0
+      [[ "$SEL" == *chat* ]] || WANT_CHAT="no"
+      [[ "$SEL" == *claude* ]] && WANT_CLAUDE="yes"
+      if [ "$WANT_CHAT" = "no" ] && [ "$WANT_CLAUDE" = "no" ]; then exit 0; fi
+    fi
+  fi
+  CHAT_MODELS=""
+  CODE_MODELS=""
+  if [ "$WANT_CHAT" = "yes" ]; then
+    CHAT_MODELS=$(pick_models "xhu AI – chattmodeller" "Välj en eller flera chattmodeller.
+Den förvalda passar din dator bäst." "${CHAT_MODEL_LIST[@]}") || exit 0
+  fi
+  if [ "$WANT_CLAUDE" = "yes" ]; then
+    CODE_MODELS=$(pick_models "Claude Code – kodmodeller" "Välj en eller flera kodmodeller för Claude Code.
+Den förvalda passar din dator bäst." "${CODE_MODEL_LIST[@]}") || exit 0
   fi
 fi
 
-# --- 2. Chattmodeller ---
-CHAT_MODELS=""
-if [ "$WANT_CHAT" = "yes" ]; then
-  CHAT_MODELS=$(pick_models "xhu AI – chattmodeller" "Välj en eller flera chattmodeller.
-Den förvalda passar din dator bäst." "${CHAT_MODEL_LIST[@]}") || exit 0
-fi
+# Alla modeller som ska laddas ner, utan dubbletter
+ALL_MODELS=""
+for m in $CHAT_MODELS $CODE_MODELS; do
+  case " $ALL_MODELS " in *" $m "*) ;; *) ALL_MODELS="$ALL_MODELS $m" ;; esac
+done
 
-# --- 3. Kodmodeller för Claude Code (väljs nu så att allt går i ett svep) ---
-CODE_MODELS=""
-if [ "$WANT_CLAUDE" = "yes" ]; then
-  CODE_MODELS=$(pick_models "Claude Code – kodmodeller" "Välj en eller flera kodmodeller för Claude Code.
-Den förvalda passar din dator bäst." "${CODE_MODEL_LIST[@]}") || exit 0
-fi
+fail() { echo "@@ERROR $*"; exit 1; }
+step() { echo "@@STEP $1"; }
 
-# --- 4. Grafikkort → rätt Ollama ---
+# --- 2. Plan (visas i guiden) ---
+echo "@@PLAN gpu|1|Förbereder grafikkortet"
+echo "@@PLAN ollama|3|Installerar Ollama"
+if [ "$WANT_CHAT" = "yes" ]; then echo "@@PLAN chat|3|Installerar xhu AI-chatt"; fi
+for m in $ALL_MODELS; do
+  size=$(model_size "$m" "${CHAT_MODEL_LIST[@]}" "${CODE_MODEL_LIST[@]}")
+  echo "@@PLAN pull:$m|$size|Laddar ner $m"
+done
+if [ "$WANT_CLAUDE" = "yes" ]; then echo "@@PLAN claude|1|Installerar Claude Code"; fi
+echo "@@PLAN shortcuts|1|Skapar genvägar"
+
+# --- 3. Grafikkort ---
+step gpu
 case "$GPU" in
   nvidia)
     if ! command -v nvidia-ctk >/dev/null; then
@@ -63,11 +107,13 @@ case "$GPU" in
   *)      IMAGE="docker.io/ollama/ollama:latest"; DEVICES="" ;;
 esac
 WEBUI_IMAGE="ghcr.io/open-webui/open-webui:main"
+echo "Ollama-version: $IMAGE ($GPU)"
 
 CTX_LINE=""
-[ "$WANT_CLAUDE" = "yes" ] && CTX_LINE="Environment=OLLAMA_CONTEXT_LENGTH=32768"
+if [ "$WANT_CLAUDE" = "yes" ]; then CTX_LINE="Environment=OLLAMA_CONTEXT_LENGTH=32768"; fi
 
-# --- 5. Tjänsterna (startar automatiskt vid inloggning) ---
+# --- 4. Ollama ---
+step ollama
 cat > "$CFG/ollama.container" <<EOF
 [Unit]
 Description=Ollama – lokal AI (xhu gaming OS)
@@ -89,9 +135,15 @@ TimeoutStartSec=900
 [Install]
 WantedBy=default.target
 EOF
+podman pull "$IMAGE" || fail "Kunde inte hämta Ollama. Kolla internetanslutningen."
+systemctl --user daemon-reload
+systemctl --user restart ollama.service
+wait_for http://127.0.0.1:11434 120 || fail "Ollama startade inte. Kolla: systemctl --user status ollama"
 
+# --- 5. Chatt ---
 if [ "$WANT_CHAT" = "yes" ]; then
-cat > "$CFG/xhu-ai-chat.container" <<EOF
+  step chat
+  cat > "$CFG/xhu-ai-chat.container" <<EOF
 [Unit]
 Description=xhu AI-chatt (Open WebUI)
 After=ollama.service
@@ -114,28 +166,28 @@ TimeoutStartSec=900
 [Install]
 WantedBy=default.target
 EOF
+  podman pull "$WEBUI_IMAGE" || fail "Kunde inte hämta AI-chatten. Kolla internetanslutningen."
+  systemctl --user daemon-reload
+  systemctl --user restart xhu-ai-chat.service
 fi
 
-# --- 6. Hämta och starta ---
-echo "==> Hämtar AI-programmen (första gången tar det en stund)..."
-podman pull "$IMAGE"
-[ "$WANT_CHAT" = "yes" ] && podman pull "$WEBUI_IMAGE"
-
-systemctl --user daemon-reload
-systemctl --user restart ollama.service
-[ "$WANT_CHAT" = "yes" ] && systemctl --user restart xhu-ai-chat.service
-
-echo "==> Väntar på att AI:n startar..."
-wait_for http://127.0.0.1:11434 120 || { echo "Ollama startade inte – kolla: systemctl --user status ollama"; exit 1; }
-
-for m in $CHAT_MODELS; do
-  echo "==> Laddar ner chattmodellen $m..."
-  podman exec ollama ollama pull "$m"
+# --- 6. Modeller ---
+for m in $ALL_MODELS; do
+  step "pull:$m"
+  echo "Laddar ner $m..."
+  python3 /usr/share/xhu-gaming-os/ollama-pull.py "$m" || fail "Kunde inte ladda ner $m."
 done
 
-# --- 7. Chatt-genväg ---
+# --- 7. Claude Code ---
+if [ "$WANT_CLAUDE" = "yes" ]; then
+  step claude
+  # shellcheck disable=SC2086
+  XHU_SKIP_PULL=1 /usr/bin/xhu-claude-code-setup $CODE_MODELS || fail "Claude Code kunde inte installeras. Prova igen senare med: ujust xhu-claude-code"
+fi
+
+# --- 8. Genvägar ---
+step shortcuts
 if [ "$WANT_CHAT" = "yes" ]; then
-  echo "==> Väntar på chatten..."
   wait_for http://127.0.0.1:3000 180 || true
   mkdir -p "$HOME/.local/share/applications"
   cat > "$HOME/.local/share/applications/xhu-ai.desktop" <<EOF
@@ -154,28 +206,22 @@ EOF
   touch "$STATE/ai-installed"
 fi
 
-# --- 8. Claude Code ---
-if [ "$WANT_CLAUDE" = "yes" ]; then
-  # shellcheck disable=SC2086
-  /usr/bin/xhu-claude-code-setup $CODE_MODELS || echo "Claude Code kunde inte installeras – prova igen med: ujust xhu-claude-code"
-fi
-
-# --- Klart ---
+echo "@@DONE"
 echo
 echo "================ Klart! ================"
-[ "$WANT_CHAT" = "yes" ]   && echo "xhu AI-chatt:   http://localhost:3000  (även i menyn)"
-[ "$WANT_CLAUDE" = "yes" ] && echo "Claude Code:    claude-local  (även i menyn)"
+if [ "$WANT_CHAT" = "yes" ]; then echo "xhu AI-chatt:   http://localhost:3000  (även i menyn)"; fi
+if [ "$WANT_CLAUDE" = "yes" ]; then echo "Claude Code:    claude-local  (även i menyn)"; fi
 echo "Ollama-API:     http://127.0.0.1:11434"
 echo "Fler modeller:  xhu-ollama pull <modell>"
 
-if has_gui; then
+if [ "$NONINT" = "0" ] && has_gui; then
   MSG="Lokal AI är installerad!"
-  [ "$WANT_CHAT" = "yes" ]   && MSG="$MSG
+  if [ "$WANT_CHAT" = "yes" ]; then MSG="$MSG
 
-• xhu AI – chatten finns i menyn och på skrivbordet"
-  [ "$WANT_CLAUDE" = "yes" ] && MSG="$MSG
-• Claude Code (lokal) – finns i menyn, eller skriv claude-local i terminalen"
-  kdialog --title "xhu AI" --msgbox "$MSG"
-  [ "$WANT_CHAT" = "yes" ] && { xdg-open http://localhost:3000 >/dev/null 2>&1 || true; }
+• xhu AI – chatten finns i menyn och på skrivbordet"; fi
+  if [ "$WANT_CLAUDE" = "yes" ]; then MSG="$MSG
+• Claude Code (lokal) – finns i menyn, eller skriv claude-local i terminalen"; fi
+  kdialog --title "xhu AI" --msgbox "$MSG" || true
+  if [ "$WANT_CHAT" = "yes" ]; then xdg-open http://localhost:3000 >/dev/null 2>&1 || true; fi
 fi
 exit 0

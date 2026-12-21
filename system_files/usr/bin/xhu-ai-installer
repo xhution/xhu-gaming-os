@@ -1,0 +1,783 @@
+#!/usr/bin/python3
+"""xhu gaming OS – grafisk installationsguide för lokal AI (Ollama, xhu AI-chatt, Claude Code).
+
+Guiden visar valen och förloppet. Själva jobbet görs av `xhu-ai-setup --noninteractive`,
+som skriver statusrader (@@PLAN/@@STEP/@@PULL/@@DONE/@@ERROR) som guiden läser.
+"""
+import os
+import subprocess
+import sys
+import time
+
+from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer
+from PyQt6.QtGui import QFont, QFontDatabase, QIcon, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
+    QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+COMMON = os.environ.get("XHU_COMMON", "/usr/share/xhu-gaming-os/ai-common.sh")
+ENGINE = os.environ.get("XHU_ENGINE", "/usr/bin/xhu-ai-setup")
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+
+LIME = "#BFFF00"
+BG = "#0b0b0b"
+CARD = "#141414"
+LINE = "#262626"
+MUTED = "#a8a8a8"
+WARN = "#ffc44d"
+
+STYLE = f"""
+QWidget#root {{ background: {BG}; }}
+QWidget {{ color: #f2f2f2; font-size: 14px; }}
+QLabel#h1 {{ font-size: 28px; font-weight: 700; }}
+QLabel#muted {{ color: {MUTED}; font-size: 14px; }}
+QLabel#small {{ color: #9a9a9a; font-size: 12px; }}
+QLabel#section {{ color: #9a9a9a; font-size: 11px; font-weight: 600; letter-spacing: 1px; }}
+QFrame#header, QFrame#footer {{ background: {BG}; border: none; }}
+QFrame#hline {{ background: #1f1f1f; max-height: 1px; min-height: 1px; }}
+QPushButton#primary {{ background: {LIME}; color: #0a0a0a; border: none; border-radius: 12px;
+    padding: 0 30px; min-height: 46px; font-size: 15px; font-weight: 600; }}
+QPushButton#primary:hover {{ background: #d4ff4d; }}
+QPushButton#primary:disabled {{ background: #3a4a10; color: #6a7a40; }}
+QPushButton#ghost {{ background: transparent; color: #d8d8d8; border: 1px solid #333;
+    border-radius: 12px; padding: 0 22px; min-height: 46px; font-size: 15px; }}
+QPushButton#ghost:hover {{ border-color: #555; }}
+QPushButton#link {{ background: transparent; color: {LIME}; border: none; font-size: 14px; }}
+QPushButton#card {{ background: {CARD}; border: 2px solid {LINE}; border-radius: 16px; text-align: left; }}
+QPushButton#card:checked {{ border-color: {LIME}; }}
+QPushButton#card:hover {{ border-color: #3a3a3a; }}
+QPushButton#card:checked:hover {{ border-color: #d4ff4d; }}
+QPushButton#row {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 12px; text-align: left; }}
+QPushButton#row:checked {{ background: #172000; border: 2px solid {LIME}; }}
+QPushButton#launch {{ background: {CARD}; border: 1px solid #2a2a2a; border-radius: 16px; text-align: left; }}
+QPushButton#launch:hover {{ border-color: {LIME}; }}
+QPushButton:focus {{ outline: none; }}
+QFrame#gpu {{ background: #121a00; border: 1px solid #2f4200; border-radius: 14px; }}
+QFrame#panel {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 14px; }}
+QFrame#hint {{ background: #101010; border: 1px solid #1f1f1f; border-radius: 12px; }}
+QProgressBar {{ background: #1e1e1e; border: none; border-radius: 5px; max-height: 10px; min-height: 10px; }}
+QProgressBar::chunk {{ background: {LIME}; border-radius: 5px; }}
+QProgressBar#thin {{ max-height: 6px; min-height: 6px; border-radius: 3px; background: {LINE}; }}
+QProgressBar#thin::chunk {{ border-radius: 3px; }}
+QPlainTextEdit {{ background: #070707; border: 1px solid #1f1f1f; border-radius: 12px; color: #b5b5b5;
+    font-family: monospace; font-size: 12px; padding: 8px; }}
+"""
+
+
+# ---------------------------------------------------------------- data
+def read_system():
+    script = (
+        f'source "{COMMON}"; detect_gpu; echo "GPU=$GPU"; echo "VRAM=$VRAM"; echo "NAME=$(gpu_name)"; '
+        'for i in "${CHAT_MODEL_LIST[@]}"; do echo "CHAT=$i"; done; '
+        'for i in "${CODE_MODEL_LIST[@]}"; do echo "CODE=$i"; done'
+    )
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout
+    info = {"GPU": "cpu", "VRAM": 0, "NAME": "Okänt grafikkort", "CHAT": [], "CODE": []}
+    for line in out.splitlines():
+        key, _, val = line.partition("=")
+        if key in ("CHAT", "CODE"):
+            tag, size, desc = (val.split("|") + ["", ""])[:3]
+            info[key].append({"tag": tag, "size": int(size or 99), "desc": desc})
+        elif key == "VRAM":
+            info["VRAM"] = int(val or 0)
+        elif key:
+            info[key] = val
+    return info
+
+
+def fits(size, vram):
+    return size <= 3 if vram == 0 else size + 2 <= vram
+
+
+def best_of(models, vram):
+    best = None
+    for m in models:
+        if fits(m["size"], vram):
+            best = m["tag"]
+    return best or (models[0]["tag"] if models else None)
+
+
+# ---------------------------------------------------------------- små byggstenar
+def label(text, name=None, wrap=False, style=None):
+    lab = QLabel(text)
+    if name:
+        lab.setObjectName(name)
+    if wrap:
+        lab.setWordWrap(True)
+    if style:
+        lab.setStyleSheet(style)
+    lab.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    return lab
+
+
+def hline():
+    f = QFrame()
+    f.setObjectName("hline")
+    return f
+
+
+def icon_box(symbol, size=44, radius=10, font=20):
+    lab = label(symbol, style=f"background:#1d2a00; color:{LIME}; border-radius:{radius}px; "
+                              f"font-size:{font}px; font-weight:700;")
+    lab.setFixedSize(size, size)
+    lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    return lab
+
+
+def check_dot(on, size=26):
+    lab = QLabel()
+    lab.setFixedSize(size, size)
+    lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    lab.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    set_check_dot(lab, on, size)
+    return lab
+
+
+def set_check_dot(lab, on, size=26):
+    r = size // 2
+    if on:
+        lab.setText("✓")
+        lab.setStyleSheet(f"background:{LIME}; color:#0a0a0a; border-radius:{r}px; font-weight:800; font-size:{size//2+1}px;")
+    else:
+        lab.setText("")
+        lab.setStyleSheet(f"background:transparent; border:2px solid #444; border-radius:{r}px;")
+
+
+def check_box(on):
+    lab = QLabel()
+    lab.setFixedSize(20, 20)
+    lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    lab.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    set_check_box(lab, on)
+    return lab
+
+
+def set_check_box(lab, on):
+    if on:
+        lab.setText("✓")
+        lab.setStyleSheet(f"background:{LIME}; color:#0a0a0a; border-radius:6px; font-weight:800; font-size:13px;")
+    else:
+        lab.setText("")
+        lab.setStyleSheet("background:transparent; border:2px solid #444; border-radius:6px;")
+
+
+class Header(QFrame):
+    def __init__(self, step=None):
+        super().__init__()
+        self.setObjectName("header")
+        self.setFixedHeight(64)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(28, 0, 28, 0)
+        lay.setSpacing(12)
+        logo = QLabel()
+        pm = QPixmap(LOGO)
+        if not pm.isNull():
+            logo.setPixmap(pm.scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation))
+        logo.setFixedSize(36, 36)
+        lay.addWidget(logo)
+        lay.addWidget(label("XHU AI – INSTALLATION", style="font-size:16px; font-weight:700; letter-spacing:1px;"))
+        lay.addStretch(1)
+        if step:
+            for i in range(1, 4):
+                dot = QLabel()
+                dot.setFixedSize(24 if i == step else 8, 6)
+                color = LIME if i == step else ("#4d6600" if i < step else "#333")
+                dot.setStyleSheet(f"background:{color}; border-radius:3px;")
+                lay.addWidget(dot)
+            lay.addSpacing(6)
+            lay.addWidget(label(f"Steg {step} av 3", style="color:#9a9a9a; font-size:13px;"))
+
+
+class Footer(QFrame):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("footer")
+        self.setFixedHeight(76)
+        self.lay = QHBoxLayout(self)
+        self.lay.setContentsMargins(40, 0, 40, 0)
+        self.lay.setSpacing(12)
+
+
+def page(step, body_margins=(40, 28, 40, 28)):
+    """Ram för en sida: sidhuvud, innehåll, sidfot."""
+    w = QWidget()
+    outer = QVBoxLayout(w)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.setSpacing(0)
+    outer.addWidget(Header(step))
+    outer.addWidget(hline())
+    body = QWidget()
+    blay = QVBoxLayout(body)
+    blay.setContentsMargins(*body_margins)
+    outer.addWidget(body, 1)
+    outer.addWidget(hline())
+    foot = Footer()
+    outer.addWidget(foot)
+    return w, blay, foot.lay
+
+
+class ChoiceCard(QPushButton):
+    def __init__(self, symbol, title, text):
+        super().__init__()
+        self.setObjectName("card")
+        self.setCheckable(True)
+        self.setChecked(True)
+        self.setMinimumHeight(176)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 20)
+        lay.setSpacing(10)
+        top = QHBoxLayout()
+        top.addWidget(icon_box(symbol, 40, 10, 18))
+        top.addStretch(1)
+        self.dot = check_dot(True)
+        top.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(top)
+        lay.addWidget(label(title, style="font-size:19px; font-weight:600;"))
+        lay.addWidget(label(text, wrap=True, style=f"color:{MUTED}; font-size:14px;"))
+        lay.addStretch(1)
+        self.toggled.connect(lambda on: set_check_dot(self.dot, on))
+
+
+class ModelRow(QPushButton):
+    def __init__(self, model, fits_gpu, recommended):
+        super().__init__()
+        self.tag = model["tag"]
+        self.size = model["size"]
+        self.setObjectName("row")
+        self.setCheckable(True)
+        self.setFixedHeight(52)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 0, 14, 0)
+        lay.setSpacing(12)
+        self.box = check_box(False)
+        lay.addWidget(self.box)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        col.addWidget(label(model["tag"], style="font-size:14px; font-weight:600;"))
+        extra = " · Rekommenderas" if recommended else ""
+        desc = model["desc"][:1].upper() + model["desc"][1:]
+        self.sub = label(f"{desc} · {model['size']} GB{extra}", style="color:#9a9a9a; font-size:12px;")
+        col.addWidget(self.sub)
+        lay.addLayout(col, 1)
+        badge = "✓ Passar" if fits_gpu else "⚠ För stor"
+        lay.addWidget(label(badge, style=f"color:{LIME if fits_gpu else WARN}; font-size:12px;"))
+        self.toggled.connect(lambda on: set_check_box(self.box, on))
+        self.setChecked(recommended)
+
+
+# ---------------------------------------------------------------- guiden
+class Installer(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("root")
+        self.setWindowTitle("xhu AI – installation")
+        self.setWindowIcon(QIcon(LOGO))
+        self.setFixedSize(960, 640)
+        self.info = read_system()
+        self.proc = None
+        self.buffer = ""
+        self.plan = []          # [(nyckel, vikt, text)]
+        self.current = None
+        self.pull_fraction = 0.0
+        self.got_done = False
+        self.last_bytes = None
+
+        self.stack = QStackedWidget(self)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.stack)
+        self.stack.addWidget(self.build_choice())
+        self.stack.addWidget(self.build_models())
+        self.stack.addWidget(self.build_progress())
+        self.stack.addWidget(self.build_done())
+
+    # ---- sida 1
+    def build_choice(self):
+        w, body, foot = page(1)
+        body.setSpacing(20)
+        gpu = QFrame()
+        gpu.setObjectName("gpu")
+        g = QHBoxLayout(gpu)
+        g.setContentsMargins(20, 14, 20, 14)
+        g.setSpacing(16)
+        g.addWidget(icon_box("▣"))
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(label("DIN DATOR", style="color:#a8c46a; font-size:11px; font-weight:600; letter-spacing:1px;"))
+        vram = self.info["VRAM"]
+        name = self.info["NAME"]
+        sub = f"{name} · {vram} GB grafikminne" if vram else f"{name} · AI körs på processorn"
+        col.addWidget(label(sub, style="font-size:16px; font-weight:600;"))
+        g.addLayout(col, 1)
+        ready = "✓ Redo för AI" if vram else "Fungerar – men långsammare"
+        bg = LIME if vram else "#2a2a2a"
+        fg = "#0a0a0a" if vram else "#d8d8d8"
+        g.addWidget(label(ready, style=f"background:{bg}; color:{fg}; border-radius:13px; padding:5px 12px; font-size:13px; font-weight:600;"))
+        body.addWidget(gpu)
+
+        body.addSpacing(4)
+        body.addWidget(label("Vad vill du installera?", "h1"))
+        body.addWidget(label("Allt körs på din egen dator. Du kan ändra dina val senare.", "muted"))
+        body.addSpacing(4)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        self.card_chat = ChoiceCard("▤", "AI-chatt (xhu AI)",
+                                    "Chatta med din lokala AI i webbläsaren. Fungerar utan internet efter installationen.")
+        self.card_code = ChoiceCard(">_", "Claude Code (lokal)",
+                                    "Kodassistent i terminalen som körs mot din lokala AI – inget konto behövs.")
+        grid.addWidget(self.card_chat, 0, 0)
+        grid.addWidget(self.card_code, 0, 1)
+        body.addLayout(grid)
+        body.addStretch(1)
+
+        later = QPushButton("Inte nu")
+        later.setObjectName("ghost")
+        later.clicked.connect(self.close)
+        self.next1 = QPushButton("Nästa")
+        self.next1.setObjectName("primary")
+        self.next1.clicked.connect(self.go_models)
+        for c in (self.card_chat, self.card_code):
+            c.toggled.connect(lambda _=None: self.next1.setEnabled(self.card_chat.isChecked() or self.card_code.isChecked()))
+        foot.addWidget(later)
+        foot.addStretch(1)
+        foot.addWidget(self.next1)
+        return w
+
+    # ---- sida 2
+    def build_models(self):
+        w, body, foot = page(2, (40, 24, 40, 20))
+        body.setSpacing(16)
+        body.addWidget(label("Välj modeller", "h1"))
+        vram = self.info["VRAM"]
+        if vram:
+            hint = f"Förvalt efter ditt grafikkort ({vram} GB). Du kan välja flera."
+        else:
+            hint = "Inget grafikkort för AI hittades – små modeller är förvalda. Du kan välja flera."
+        body.addWidget(label(hint, "muted"))
+
+        cols = QGridLayout()
+        cols.setHorizontalSpacing(24)
+        self.chat_col, self.chat_rows = self.model_column("CHATTMODELLER", self.info["CHAT"])
+        self.code_col, self.code_rows = self.model_column("KODMODELLER (CLAUDE CODE)", self.info["CODE"])
+        cols.addWidget(self.chat_col, 0, 0, Qt.AlignmentFlag.AlignTop)
+        cols.addWidget(self.code_col, 0, 1, Qt.AlignmentFlag.AlignTop)
+        body.addLayout(cols)
+        body.addStretch(1)
+
+        back = QPushButton("Tillbaka")
+        back.setObjectName("ghost")
+        back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        self.total = label("", style=f"color:{MUTED}; font-size:14px;")
+        self.install_btn = QPushButton("Installera")
+        self.install_btn.setObjectName("primary")
+        self.install_btn.clicked.connect(self.start_install)
+        foot.addWidget(back)
+        foot.addStretch(1)
+        foot.addWidget(self.total)
+        foot.addWidget(self.install_btn)
+        for r in self.chat_rows + self.code_rows:
+            r.toggled.connect(self.update_total)
+        return w
+
+    def model_column(self, title, models):
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(label(title, "section"))
+        lay.addSpacing(2)
+        vram = self.info["VRAM"]
+        best = best_of(models, vram)
+        rows = []
+        any_big = False
+        for m in models:
+            ok = fits(m["size"], vram)
+            any_big |= not ok
+            row = ModelRow(m, ok, m["tag"] == best)
+            rows.append(row)
+            lay.addWidget(row)
+        if any_big:
+            note = QFrame()
+            note.setObjectName("hint")
+            n = QVBoxLayout(note)
+            n.setContentsMargins(14, 10, 14, 10)
+            n.addWidget(label("⚠ För stor = får inte plats helt på grafikkortet. Fungerar, men går långsammare.",
+                              wrap=True, style="color:#9a9a9a; font-size:12px;"))
+            lay.addWidget(note)
+        return box, rows
+
+    def chosen(self):
+        chat = [r for r in self.chat_rows if r.isChecked()] if self.card_chat.isChecked() else []
+        code = [r for r in self.code_rows if r.isChecked()] if self.card_code.isChecked() else []
+        return chat, code
+
+    def update_total(self):
+        chat, code = self.chosen()
+        sizes = {r.tag: r.size for r in chat + code}
+        gb = sum(sizes.values())
+        self.total.setText(f"Att ladda ner: ca {gb + 3} GB")
+        ok = (not self.card_chat.isChecked() or chat) and (not self.card_code.isChecked() or code)
+        self.install_btn.setEnabled(bool(ok))
+
+    def go_models(self):
+        self.chat_col.setVisible(self.card_chat.isChecked())
+        self.code_col.setVisible(self.card_code.isChecked())
+        self.update_total()
+        self.stack.setCurrentIndex(1)
+
+    # ---- sida 3
+    def build_progress(self):
+        w, body, foot = page(3, (40, 30, 40, 24))
+        row = QHBoxLayout()
+        row.setSpacing(40)
+        body.addLayout(row, 1)
+
+        left = QVBoxLayout()
+        left.setSpacing(14)
+        left_w = QWidget()
+        left_w.setFixedWidth(400)
+        left_w.setLayout(left)
+        left.setContentsMargins(0, 0, 0, 0)
+        self.title3 = label("Installerar…", "h1")
+        left.addWidget(self.title3)
+        self.text3 = label("Det här tar en stund. Du kan spela eller använda datorn under tiden.", "muted", wrap=True)
+        left.addWidget(self.text3)
+        left.addSpacing(10)
+        tot = QHBoxLayout()
+        tot.addWidget(label("Totalt", style="color:#d8d8d8; font-size:14px;"), 0, Qt.AlignmentFlag.AlignBottom)
+        tot.addStretch(1)
+        self.pct = label("0 %", style=f"color:{LIME}; font-size:36px; font-weight:700;")
+        tot.addWidget(self.pct)
+        left.addLayout(tot)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setTextVisible(False)
+        left.addWidget(self.bar)
+        self.stepcount = label("", style="color:#9a9a9a; font-size:13px;")
+        left.addWidget(self.stepcount)
+        left.addSpacing(6)
+        now = QFrame()
+        now.setObjectName("panel")
+        nl = QVBoxLayout(now)
+        nl.setContentsMargins(18, 16, 18, 16)
+        nl.setSpacing(8)
+        nl.addWidget(label("JUST NU", "section"))
+        self.now_title = label("Startar…", style="font-size:15px; font-weight:600;")
+        nl.addWidget(self.now_title)
+        self.now_bar = QProgressBar()
+        self.now_bar.setObjectName("thin")
+        self.now_bar.setTextVisible(False)
+        self.now_bar.setRange(0, 0)
+        nl.addWidget(self.now_bar)
+        self.now_detail = label("", style="color:#9a9a9a; font-size:13px;")
+        nl.addWidget(self.now_detail)
+        left.addWidget(now)
+        left.addStretch(1)
+        row.addWidget(left_w)
+
+        self.right = QStackedWidget()
+        steps_w = QWidget()
+        self.steps_lay = QVBoxLayout(steps_w)
+        self.steps_lay.setContentsMargins(0, 0, 0, 0)
+        self.steps_lay.setSpacing(0)
+        self.steps_lay.addWidget(label("STEG", "section"))
+        self.steps_lay.addSpacing(8)
+        self.step_widgets = {}
+        self.steps_end = QWidget()
+        self.steps_lay.addWidget(self.steps_end, 1)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.right.addWidget(steps_w)
+        self.right.addWidget(self.log)
+        row.addWidget(self.right, 1)
+
+        self.cancel = QPushButton("Avbryt")
+        self.cancel.setObjectName("ghost")
+        self.cancel.clicked.connect(self.cancel_install)
+        self.details = QPushButton("Visa detaljer")
+        self.details.setObjectName("link")
+        self.details.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.details.clicked.connect(self.toggle_details)
+        foot.addWidget(self.cancel)
+        foot.addStretch(1)
+        foot.addWidget(self.details)
+        return w
+
+    def toggle_details(self):
+        show = self.right.currentIndex() == 0
+        self.right.setCurrentIndex(1 if show else 0)
+        self.details.setText("Dölj detaljer" if show else "Visa detaljer")
+
+    def add_step(self, key, text):
+        roww = QWidget()
+        roww.setFixedHeight(50)
+        rl = QHBoxLayout(roww)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(14)
+        icon = QLabel()
+        icon.setFixedSize(26, 26)
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        txt = QLabel(text)
+        rl.addWidget(icon)
+        rl.addWidget(txt, 1)
+        self.steps_lay.insertWidget(self.steps_lay.indexOf(self.steps_end), roww)
+        line = hline()
+        line.setStyleSheet("background:#1c1c1c;")
+        self.steps_lay.insertWidget(self.steps_lay.indexOf(self.steps_end), line)
+        self.step_widgets[key] = (icon, txt)
+        self.set_step_state(key, "todo")
+
+    def set_step_state(self, key, state):
+        icon, txt = self.step_widgets[key]
+        if state == "done":
+            icon.setText("✓")
+            icon.setStyleSheet(f"background:{LIME}; color:#0a0a0a; border-radius:13px; font-weight:800; font-size:14px;")
+            txt.setStyleSheet("color:#d8d8d8; font-size:15px;")
+        elif state == "active":
+            icon.setText("●")
+            icon.setStyleSheet(f"border:3px solid {LIME}; color:{LIME}; border-radius:13px; font-size:9px;")
+            txt.setStyleSheet("color:#f2f2f2; font-size:15px; font-weight:600;")
+        elif state == "error":
+            icon.setText("!")
+            icon.setStyleSheet("background:#ff5a4d; color:#0a0a0a; border-radius:13px; font-weight:800;")
+            txt.setStyleSheet("color:#ff8a80; font-size:15px; font-weight:600;")
+        else:
+            icon.setText("")
+            icon.setStyleSheet("border:2px solid #3a3a3a; border-radius:13px;")
+            txt.setStyleSheet("color:#8a8a8a; font-size:15px;")
+
+    # ---- sida 4
+    def build_done(self):
+        w, body, foot = page(None, (40, 36, 40, 24))
+        body.setSpacing(12)
+        tick = label("✓", style=f"background:{LIME}; color:#0a0a0a; border-radius:38px; font-size:38px; font-weight:800;")
+        tick.setFixedSize(76, 76)
+        tick.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        body.addWidget(tick, 0, Qt.AlignmentFlag.AlignHCenter)
+        t = label("Lokal AI är redo!", style="font-size:32px; font-weight:700;")
+        body.addWidget(t, 0, Qt.AlignmentFlag.AlignHCenter)
+        body.addWidget(label("Allt startar automatiskt när du loggar in. Inget lämnar din dator.", "muted"),
+                       0, Qt.AlignmentFlag.AlignHCenter)
+        body.addSpacing(14)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        self.open_chat = self.launch_card("▤", "Öppna xhu AI", "")
+        self.open_chat.clicked.connect(lambda: subprocess.Popen(["xdg-open", "http://localhost:3000"]))
+        self.open_code = self.launch_card(">_", "Starta Claude Code", "")
+        self.open_code.clicked.connect(lambda: subprocess.Popen(
+            ["konsole", "--workdir", os.path.expanduser("~"), "-e", os.path.expanduser("~/.local/bin/claude-local")]))
+        grid.addWidget(self.open_chat, 0, 0)
+        grid.addWidget(self.open_code, 0, 1)
+        body.addLayout(grid)
+        hint = QFrame()
+        hint.setObjectName("hint")
+        hl = QHBoxLayout(hint)
+        hl.setContentsMargins(18, 12, 18, 12)
+        hl.addWidget(label("Byt eller lägg till modeller: <span style='color:#d8d8d8; font-family:monospace'>ujust xhu-ai</span>",
+                           style="color:#9a9a9a; font-size:13px;"))
+        hl.addStretch(1)
+        self.term_hint = label("Terminal: <span style='color:#d8d8d8; font-family:monospace'>claude-local</span>",
+                               style="color:#9a9a9a; font-size:13px;")
+        hl.addWidget(self.term_hint)
+        body.addWidget(hint)
+        body.addStretch(1)
+        close = QPushButton("Stäng")
+        close.setObjectName("primary")
+        close.clicked.connect(self.close)
+        foot.addStretch(1)
+        foot.addWidget(close)
+        return w
+
+    def launch_card(self, symbol, title, sub):
+        b = QPushButton()
+        b.setObjectName("launch")
+        b.setFixedHeight(92)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        lay = QHBoxLayout(b)
+        lay.setContentsMargins(22, 0, 22, 0)
+        lay.setSpacing(16)
+        lay.addWidget(icon_box(symbol, 52, 12, 20))
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        col.addStretch(1)
+        col.addWidget(label(title, style="font-size:17px; font-weight:600;"))
+        b.sub = label(sub, style="color:#9a9a9a; font-size:13px;")
+        col.addWidget(b.sub)
+        col.addStretch(1)
+        lay.addLayout(col, 1)
+        lay.addWidget(label("›", style=f"color:{LIME}; font-size:26px;"))
+        return b
+
+    # ---- motorn
+    def start_install(self):
+        chat, code = self.chosen()
+        self.chat_tags = [r.tag for r in chat]
+        self.code_tags = [r.tag for r in code]
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("XHU_CHAT", "yes" if self.card_chat.isChecked() else "no")
+        env.insert("XHU_CLAUDE", "yes" if self.card_code.isChecked() else "no")
+        env.insert("XHU_CHAT_MODELS", " ".join(self.chat_tags))
+        env.insert("XHU_CODE_MODELS", " ".join(self.code_tags))
+        env.insert("PYTHONUNBUFFERED", "1")
+        self.proc = QProcess(self)
+        self.proc.setProcessEnvironment(env)
+        self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self.on_output)
+        self.proc.finished.connect(self.on_finished)
+        self.stack.setCurrentIndex(2)
+        self.proc.start(ENGINE, ["--noninteractive"])
+
+    def on_output(self):
+        self.buffer += bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace").replace("\r", "\n")
+        *lines, self.buffer = self.buffer.split("\n")
+        for line in lines:
+            self.handle(line)
+
+    def handle(self, line):
+        if line.startswith("@@PLAN "):
+            key, weight, text = (line[7:].split("|", 2) + ["1", ""])[:3]
+            self.plan.append((key, float(weight or 1), text))
+            self.add_step(key, text)
+        elif line.startswith("@@STEP "):
+            key = line[7:].strip()
+            if self.current:
+                self.set_step_state(self.current, "done")
+            self.current = key
+            self.pull_fraction = 0.0
+            self.last_bytes = None
+            if key in self.step_widgets:
+                self.set_step_state(key, "active")
+            text = dict((k, t) for k, _, t in self.plan).get(key, key)
+            self.now_title.setText(text)
+            self.now_detail.setText("")
+            self.now_bar.setRange(0, 0)
+            self.update_overall()
+        elif line.startswith("@@PULL "):
+            parts = line.split()
+            if len(parts) >= 4:
+                c, t = int(parts[2]), int(parts[3])
+                if t:
+                    self.pull_fraction = c / t
+                    self.now_bar.setRange(0, 1000)
+                    self.now_bar.setValue(int(self.pull_fraction * 1000))
+                    speed = ""
+                    now = time.time()
+                    if self.last_bytes:
+                        dt = now - self.last_bytes[0]
+                        if dt > 0:
+                            mbs = (c - self.last_bytes[1]) / dt / 1e6
+                            if mbs > 0:
+                                speed = f" · {mbs:.0f} MB/s"
+                    self.last_bytes = (now, c)
+                    self.now_detail.setText(f"{c/1e9:.1f} av {t/1e9:.1f} GB{speed}".replace(".", ","))
+                    self.update_overall()
+        elif line.startswith("@@DONE"):
+            self.got_done = True
+        elif line.startswith("@@ERROR "):
+            self.error_text = line[8:]
+            self.log.appendPlainText("FEL: " + self.error_text)
+        else:
+            if line.strip():
+                self.log.appendPlainText(line)
+
+    def update_overall(self):
+        if not self.plan:
+            return
+        total = sum(w for _, w, _ in self.plan)
+        done = 0.0
+        idx = 0
+        for i, (k, w, _) in enumerate(self.plan):
+            if k == self.current:
+                idx = i
+                frac = self.pull_fraction if k.startswith("pull:") else 0.15
+                done += w * frac
+                break
+            done += w
+        p = done / total
+        self.bar.setValue(int(p * 1000))
+        self.pct.setText(f"{int(p * 100)} %")
+        self.stepcount.setText(f"Steg {idx + 1} av {len(self.plan)}")
+
+    def on_finished(self, code, _status):
+        if self.buffer:
+            self.handle(self.buffer)
+            self.buffer = ""
+        if code == 0 and self.got_done:
+            if self.current:
+                self.set_step_state(self.current, "done")
+            self.bar.setValue(1000)
+            self.pct.setText("100 %")
+            self.show_done()
+        else:
+            if self.current:
+                self.set_step_state(self.current, "error")
+            self.title3.setText("Något gick fel")
+            msg = getattr(self, "error_text", "") or "Installationen avbröts."
+            self.text3.setText(msg + "\n\nDu kan prova igen senare med: ujust xhu-ai")
+            self.now_bar.setRange(0, 1)
+            self.now_bar.setValue(0)
+            self.cancel.setText("Stäng")
+            self.right.setCurrentIndex(1)
+            self.details.setText("Dölj detaljer")
+
+    def cancel_install(self):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            if QMessageBox.question(self, "Avbryt", "Vill du avbryta installationen?") != QMessageBox.StandardButton.Yes:
+                return
+            self.proc.kill()
+            return
+        self.close()
+
+    def show_done(self):
+        chat_on = self.card_chat.isChecked()
+        code_on = self.card_code.isChecked()
+        vram = self.info["VRAM"]
+
+        def biggest(tags, models):
+            sizes = {m["tag"]: m["size"] for m in models}
+            ok = [t for t in tags if fits(sizes.get(t, 99), vram)]
+            pool = ok or tags
+            return max(pool, key=lambda t: sizes.get(t, 0)) if pool else ""
+
+        self.open_chat.setVisible(chat_on)
+        self.open_code.setVisible(code_on)
+        self.term_hint.setVisible(code_on)
+        if chat_on:
+            self.open_chat.sub.setText("Chatten · " + biggest(self.chat_tags, self.info["CHAT"]))
+        if code_on:
+            self.open_code.sub.setText("Lokal · " + biggest(self.code_tags, self.info["CODE"]))
+        self.stack.setCurrentIndex(3)
+
+    def closeEvent(self, event):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            if QMessageBox.question(self, "Avbryt", "Installationen pågår. Vill du avbryta den?") != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.proc.kill()
+        event.accept()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("xhu AI – installation")
+    app.setDesktopFileName("xhu-ai-installer")
+    families = QFontDatabase.families()
+    for fam in ("Inter", "Inter Variable", "Noto Sans"):
+        if fam in families:
+            app.setFont(QFont(fam, 10))
+            break
+    app.setStyleSheet(STYLE)
+    w = Installer()
+    w.show()
+    page_env = os.environ.get("XHU_SHOW_PAGE")
+    if page_env is not None:   # för förhandsvisning/test
+        QTimer.singleShot(0, lambda: w.stack.setCurrentIndex(int(page_env)))
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
