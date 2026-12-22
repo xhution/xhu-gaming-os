@@ -41,6 +41,9 @@ Du får då Ollama + en färdig AI-chatt (**xhu AI**, http://localhost:3000), an
 - **Starta AI / Stäng av AI** finns som knappar på skrivbordet (`ujust xhu-ai-start`, `ujust xhu-ai-stop`).
 - Logg: `ujust xhu-gamewatch-log`
 
+## xhu Updater
+Uppdatera systemet, Flatpak-program och Distrobox-behållare med **xhu Updater** i menyn (eller `ujust xhu-update`). Bazzites egen uppdaterare är dold. Automatiska uppdateringar i bakgrunden fungerar som förut.
+
 ## Rensning
 Skrivare, Waydroid, SSH-server, KDE Connect, felrapportering m.m. är borttagna, och onödiga bakgrundstjänster är avstängda (se `build_files/debloat.sh`). Bluetooth finns kvar.
 Behöver du en tjänst igen: `sudo systemctl unmask <tjänst>`.

@@ -1,0 +1,365 @@
+#!/usr/bin/python3
+"""xhu gaming OS – xhu Updater.
+
+Uppdaterar systemet (bootc upgrade), Flatpak-program och Distrobox-behållare,
+visar förloppet i xhu-designen och erbjuder omstart när ett nytt system är nedladdat.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+from PyQt6.QtCore import QProcess, Qt
+from PyQt6.QtGui import QFont, QFontDatabase, QIcon, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton,
+    QStackedWidget, QVBoxLayout, QWidget,
+)
+
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+LIME = "#BFFF00"
+
+STYLE = f"""
+QWidget#root {{ background: #0b0b0b; }}
+QWidget {{ color: #f2f2f2; font-size: 14px; }}
+QLabel#h1 {{ font-size: 30px; font-weight: 700; }}
+QLabel#muted {{ color: #a8a8a8; }}
+QLabel#section {{ color: #9a9a9a; font-size: 11px; font-weight: 600; letter-spacing: 1px; }}
+QFrame#hline {{ background: #1f1f1f; max-height: 1px; min-height: 1px; }}
+QFrame#panel {{ background: #141414; border: 1px solid #262626; border-radius: 14px; }}
+QPushButton#primary {{ background: {LIME}; color: #0a0a0a; border: none; border-radius: 12px;
+    padding: 0 30px; min-height: 46px; font-size: 15px; font-weight: 600; }}
+QPushButton#primary:hover {{ background: #d4ff4d; }}
+QPushButton#primary:disabled {{ background: #3a4a10; color: #6a7a40; }}
+QPushButton#ghost {{ background: transparent; color: #d8d8d8; border: 1px solid #333;
+    border-radius: 12px; padding: 0 22px; min-height: 46px; font-size: 15px; }}
+QPushButton#link {{ background: transparent; color: {LIME}; border: none; font-size: 14px; }}
+QPushButton:focus {{ outline: none; }}
+QProgressBar {{ background: #1e1e1e; border: none; border-radius: 5px; max-height: 10px; min-height: 10px; }}
+QProgressBar::chunk {{ background: {LIME}; border-radius: 5px; }}
+QPlainTextEdit {{ background: #070707; border: 1px solid #1f1f1f; border-radius: 12px; color: #b5b5b5;
+    font-family: monospace; font-size: 12px; padding: 8px; }}
+"""
+
+STEPS = [
+    ("system", "xhu gaming OS", "Hämtar den senaste versionen av systemet"),
+    ("flatpak", "Program (Flatpak)", "Uppdaterar installerade program"),
+    ("distrobox", "Behållare (Distrobox)", "Uppdaterar Linux-behållare"),
+]
+
+
+def label(text, name=None, style=None, wrap=False):
+    lab = QLabel(text)
+    if name:
+        lab.setObjectName(name)
+    if style:
+        lab.setStyleSheet(style)
+    lab.setWordWrap(wrap)
+    return lab
+
+
+def hline():
+    f = QFrame()
+    f.setObjectName("hline")
+    return f
+
+
+def system_version():
+    """Namn på imagen och dess byggdatum, från bootc status."""
+    try:
+        out = subprocess.run(["bootc", "status", "--json"], capture_output=True, text=True, timeout=20).stdout
+        st = json.loads(out)
+        booted = st.get("status", {}).get("booted", {}) or {}
+        img = (booted.get("image") or {})
+        ref = (img.get("image") or {}).get("image", "")
+        ts = img.get("timestamp", "") or ""
+        staged = st.get("status", {}).get("staged")
+        return ref, ts[:16].replace("T", " "), bool(staged)
+    except Exception:
+        return "", "", False
+
+
+class Updater(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("root")
+        self.setWindowTitle("xhu Updater")
+        self.setWindowIcon(QIcon("xhu-updater") if QIcon.hasThemeIcon("xhu-updater") else QIcon(LOGO))
+        self.setFixedSize(960, 640)
+        self.proc = None
+        self.queue = []
+        self.current = None
+        self.system_updated = False
+        self.failed = []
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        head = QFrame()
+        head.setFixedHeight(64)
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(28, 0, 28, 0)
+        hl.setSpacing(12)
+        logo = QLabel()
+        pm = QPixmap(LOGO)
+        if not pm.isNull():
+            logo.setPixmap(pm.scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation))
+        logo.setFixedSize(36, 36)
+        hl.addWidget(logo)
+        hl.addWidget(label("XHU UPDATER", style="font-size:16px; font-weight:700; letter-spacing:1px;"))
+        hl.addStretch(1)
+        outer.addWidget(head)
+        outer.addWidget(hline())
+
+        body = QWidget()
+        bl = QHBoxLayout(body)
+        bl.setContentsMargins(40, 30, 40, 24)
+        bl.setSpacing(40)
+        outer.addWidget(body, 1)
+
+        # vänster: status
+        left = QVBoxLayout()
+        left.setSpacing(14)
+        lw = QWidget()
+        lw.setFixedWidth(400)
+        lw.setLayout(left)
+        left.setContentsMargins(0, 0, 0, 0)
+        self.title = label("Uppdatera xhu gaming OS", "h1", wrap=True)
+        left.addWidget(self.title)
+        self.text = label("Systemet, dina program och behållare uppdateras i ett svep. "
+                          "Du kan fortsätta använda datorn medan det pågår.", "muted", wrap=True)
+        left.addWidget(self.text)
+        left.addSpacing(8)
+        ver = QFrame()
+        ver.setObjectName("panel")
+        vl = QVBoxLayout(ver)
+        vl.setContentsMargins(18, 14, 18, 14)
+        vl.setSpacing(4)
+        vl.addWidget(label("DIN VERSION", "section"))
+        ref, ts, staged = system_version()
+        name = ref.rsplit("/", 1)[-1] if ref else "xhu-gaming-os"
+        self.ver_label = label(f"{name}" + (f"  ·  byggd {ts}" if ts else ""), style="font-size:15px; font-weight:600;")
+        vl.addWidget(self.ver_label)
+        self.staged_label = label("Ny version är nedladdad – starta om för att använda den." if staged else "",
+                                  style=f"color:{LIME}; font-size:13px;", wrap=True)
+        vl.addWidget(self.staged_label)
+        left.addWidget(ver)
+        left.addSpacing(6)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, len(STEPS))
+        self.bar.setValue(0)
+        self.bar.setTextVisible(False)
+        self.bar.setVisible(False)
+        left.addWidget(self.bar)
+        self.now = label("", style="color:#9a9a9a; font-size:13px;")
+        left.addWidget(self.now)
+        left.addStretch(1)
+        bl.addWidget(lw)
+
+        # höger: steg / detaljer
+        self.right = QStackedWidget()
+        sw = QWidget()
+        sl = QVBoxLayout(sw)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        sl.addWidget(label("DET HÄR UPPDATERAS", "section"))
+        sl.addSpacing(10)
+        self.rows = {}
+        for key, title, sub in STEPS:
+            row = QWidget()
+            row.setFixedHeight(64)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(14)
+            icon = QLabel()
+            icon.setFixedSize(26, 26)
+            icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            t = label(title, style="font-size:15px;")
+            s = label(sub, style="color:#8a8a8a; font-size:12px;")
+            col.addWidget(t)
+            col.addWidget(s)
+            rl.addWidget(icon)
+            rl.addLayout(col, 1)
+            sl.addWidget(row)
+            line = hline()
+            line.setStyleSheet("background:#1c1c1c;")
+            sl.addWidget(line)
+            self.rows[key] = (icon, t, s)
+            self.set_state(key, "todo")
+        sl.addStretch(1)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.right.addWidget(sw)
+        self.right.addWidget(self.log)
+        bl.addWidget(self.right, 1)
+
+        outer.addWidget(hline())
+        foot = QFrame()
+        foot.setFixedHeight(76)
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(40, 0, 40, 0)
+        fl.setSpacing(12)
+        self.close_btn = QPushButton("Stäng")
+        self.close_btn.setObjectName("ghost")
+        self.close_btn.clicked.connect(self.close)
+        self.details = QPushButton("Visa detaljer")
+        self.details.setObjectName("link")
+        self.details.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.details.clicked.connect(self.toggle_details)
+        self.reboot_btn = QPushButton("Starta om nu")
+        self.reboot_btn.setObjectName("ghost")
+        self.reboot_btn.setVisible(staged)
+        self.reboot_btn.clicked.connect(lambda: subprocess.Popen(["systemctl", "reboot"]))
+        self.go = QPushButton("Uppdatera")
+        self.go.setObjectName("primary")
+        self.go.clicked.connect(self.start)
+        fl.addWidget(self.close_btn)
+        fl.addWidget(self.details)
+        fl.addStretch(1)
+        fl.addWidget(self.reboot_btn)
+        fl.addWidget(self.go)
+        outer.addWidget(foot)
+
+    def toggle_details(self):
+        show = self.right.currentIndex() == 0
+        self.right.setCurrentIndex(1 if show else 0)
+        self.details.setText("Dölj detaljer" if show else "Visa detaljer")
+
+    def set_state(self, key, state, sub=None):
+        icon, t, s = self.rows[key]
+        if sub is not None:
+            s.setText(sub)
+        styles = {
+            "done": ("✓", f"background:{LIME}; color:#0a0a0a; border-radius:13px; font-weight:800; font-size:14px;", "#d8d8d8"),
+            "active": ("●", f"border:3px solid {LIME}; color:{LIME}; border-radius:13px; font-size:9px;", "#f2f2f2"),
+            "skip": ("–", "border:2px solid #3a3a3a; color:#8a8a8a; border-radius:13px;", "#8a8a8a"),
+            "error": ("!", "background:#ff5a4d; color:#0a0a0a; border-radius:13px; font-weight:800;", "#ff8a80"),
+            "todo": ("", "border:2px solid #3a3a3a; border-radius:13px;", "#8a8a8a"),
+        }
+        ch, st, color = styles[state]
+        icon.setText(ch)
+        icon.setStyleSheet(st)
+        t.setStyleSheet(f"font-size:15px; color:{color};" + (" font-weight:600;" if state == "active" else ""))
+
+    # ---- körning
+    def start(self):
+        self.go.setEnabled(False)
+        self.go.setText("Uppdaterar…")
+        self.close_btn.setEnabled(False)
+        self.bar.setVisible(True)
+        self.title.setText("Uppdaterar…")
+        self.queue = [k for k, _, _ in STEPS]
+        self.run_next()
+
+    def command_for(self, key):
+        if key == "system":
+            return "pkexec", ["bootc", "upgrade"]
+        if key == "flatpak":
+            if not shutil.which("flatpak"):
+                return None
+            return "flatpak", ["update", "-y", "--noninteractive"]
+        if key == "distrobox":
+            if not shutil.which("distrobox"):
+                return None
+            out = subprocess.run(["distrobox", "list", "--no-color"], capture_output=True, text=True).stdout
+            if len([l for l in out.splitlines() if "|" in l]) <= 1:
+                return None
+            return "distrobox", ["upgrade", "--all"]
+        return None
+
+    def run_next(self):
+        if not self.queue:
+            return self.finish()
+        key = self.queue.pop(0)
+        self.current = key
+        cmd = self.command_for(key)
+        if cmd is None:
+            self.set_state(key, "skip", "Inget att uppdatera")
+            self.bar.setValue(self.bar.value() + 1)
+            return self.run_next()
+        self.set_state(key, "active")
+        self.now.setText(dict((k, t) for k, t, _ in STEPS)[key] + "…")
+        self.log.appendPlainText(f"$ {cmd[0]} {' '.join(cmd[1])}")
+        self.out_text = ""
+        self.proc = QProcess(self)
+        self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self.on_output)
+        self.proc.finished.connect(self.on_finished)
+        self.proc.start(cmd[0], cmd[1])
+
+    def on_output(self):
+        txt = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace").replace("\r", "\n")
+        self.out_text += txt
+        for line in txt.splitlines():
+            if line.strip():
+                self.log.appendPlainText(line)
+
+    def on_finished(self, code, _status):
+        key = self.current
+        if code == 0:
+            if key == "system":
+                low = self.out_text.lower()
+                if "no update available" in low or "no changes" in low:
+                    self.set_state(key, "done", "Du har redan den senaste versionen")
+                else:
+                    self.system_updated = True
+                    self.set_state(key, "done", "Ny version nedladdad – används efter omstart")
+            else:
+                self.set_state(key, "done", "Uppdaterat")
+        else:
+            self.failed.append(key)
+            self.set_state(key, "error", "Misslyckades – se detaljer" if code != 126 else "Avbrutet (inget lösenord)")
+        self.bar.setValue(self.bar.value() + 1)
+        self.run_next()
+
+    def finish(self):
+        self.now.setText("")
+        self.close_btn.setEnabled(True)
+        self.go.setVisible(False)
+        if self.failed:
+            self.title.setText("Klart, men något gick fel")
+            self.text.setText("Tryck på Visa detaljer för att se vad som hände. Du kan prova igen senare.")
+        elif self.system_updated:
+            self.title.setText("Uppdateringen är klar!")
+            self.text.setText("Starta om datorn för att börja använda den nya versionen av xhu gaming OS.")
+        else:
+            self.title.setText("Allt är uppdaterat")
+            self.text.setText("Du har redan den senaste versionen av allt.")
+        if self.system_updated:
+            self.reboot_btn.setObjectName("primary")
+            self.reboot_btn.setStyleSheet("")
+            self.reboot_btn.style().unpolish(self.reboot_btn)
+            self.reboot_btn.style().polish(self.reboot_btn)
+            self.reboot_btn.setVisible(True)
+
+    def closeEvent(self, event):
+        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
+            event.ignore()
+            return
+        event.accept()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("xhu Updater")
+    app.setDesktopFileName("xhu-updater")
+    fams = QFontDatabase.families()
+    for fam in ("Inter", "Inter Variable", "Noto Sans"):
+        if fam in fams:
+            app.setFont(QFont(fam, 10))
+            break
+    app.setStyleSheet(STYLE)
+    w = Updater()
+    w.show()
+    if "--start" in sys.argv:
+        w.start()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

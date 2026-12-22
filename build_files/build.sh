@@ -78,6 +78,18 @@ rpm -q gpu-screen-recorder || true
 chmod 0755 /usr/bin/xhu-gamewatch /usr/bin/xhu-ai-start /usr/bin/xhu-ai-stop /usr/bin/xhu-capture-setup /usr/bin/xhu-desktop-icons
 systemctl --global enable xhu-gamewatch.service
 
+# --- xhu Updater ersätter Bazzites uppdaterare i menyn ---
+chmod 0755 /usr/bin/xhu-updater
+for f in /usr/share/applications/*.desktop; do
+  case "$(basename "$f")" in xhu-*) continue ;; esac
+  if grep -qiE '^Exec=.*(ujust update|uupd|topgrade|ublue-update|bazzite-update)' "$f" || \
+     grep -qiE '^Name=.*(Bazzite.*Update|System Update|Systemuppdatering)' "$f"; then
+    echo "  döljer Bazzites uppdaterare: $(basename "$f")"
+    sed -i '/^NoDisplay=/d' "$f"
+    sed -i '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$f"
+  fi
+done
+
 # --- Hård rensning ---
 bash "$(dirname "$0")/debloat.sh"
 

@@ -32,3 +32,7 @@ xhu-capture:
 # Visa vad spelvakten gör just nu
 xhu-gamewatch-log:
     journalctl --user -u xhu-gamewatch -n 50 --no-pager
+
+# Uppdatera xhu gaming OS, program och behållare (xhu Updater)
+xhu-update:
+    /usr/bin/xhu-updater --start

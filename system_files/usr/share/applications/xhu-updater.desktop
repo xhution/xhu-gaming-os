@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Updater
+Comment=Uppdatera xhu gaming OS, program och behållare
+Exec=/usr/bin/xhu-updater
+Icon=xhu-updater
+Categories=System;Settings;
+Keywords=update;uppdatera;upgrade;
