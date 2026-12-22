@@ -5,14 +5,16 @@ has_gui() { command -v kdialog >/dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY
 # Sätter GPU (nvidia/amd/cpu) och VRAM (GB, 0 = okänt/inget)
 detect_gpu() {
   GPU="cpu"; VRAM=0
-  if lspci | grep -qi nvidia; then
+  local cards
+  cards=$(lspci | grep -Ei 'vga|display|3d controller')
+  if echo "$cards" | grep -qi nvidia; then
     GPU="nvidia"
     if command -v nvidia-smi >/dev/null; then
       local mib
       mib=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 | tr -dc '0-9')
       [ -n "$mib" ] && VRAM=$(( (mib + 512) / 1024 ))
     fi
-  elif lspci | grep -Ei 'vga|display|3d' | grep -qiE 'amd|ati'; then
+  elif echo "$cards" | grep -qiE 'advanced micro devices|\[amd|radeon'; then
     GPU="amd"
     local f b g
     for f in /sys/class/drm/card*/device/mem_info_vram_total; do
@@ -20,7 +22,11 @@ detect_gpu() {
       b=$(cat "$f"); g=$(( (b + 536870912) / 1073741824 ))
       [ "$g" -gt "$VRAM" ] && VRAM=$g
     done
+    # AMD-AI (ROCm) kräver /dev/kfd – saknas den kör vi på processorn
+    [ -e /dev/kfd ] || { GPU="cpu"; VRAM=0; }
   fi
+  # Manuellt val: XHU_GPU=cpu|nvidia|amd
+  if [ -n "${XHU_GPU:-}" ]; then GPU="$XHU_GPU"; [ "$GPU" = "cpu" ] && VRAM=0; fi
   return 0
 }
 

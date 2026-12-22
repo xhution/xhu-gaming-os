@@ -137,7 +137,7 @@ WantedBy=default.target
 EOF
 podman pull "$IMAGE" || fail "Kunde inte hämta Ollama. Kolla internetanslutningen."
 systemctl --user daemon-reload
-systemctl --user restart ollama.service
+systemctl --user restart ollama.service || fail "Ollama kunde inte startas. Kolla: systemctl --user status ollama"
 wait_for http://127.0.0.1:11434 120 || fail "Ollama startade inte. Kolla: systemctl --user status ollama"
 
 # --- 5. Chatt ---
@@ -168,7 +168,7 @@ WantedBy=default.target
 EOF
   podman pull "$WEBUI_IMAGE" || fail "Kunde inte hämta AI-chatten. Kolla internetanslutningen."
   systemctl --user daemon-reload
-  systemctl --user restart xhu-ai-chat.service
+  systemctl --user restart xhu-ai-chat.service || fail "AI-chatten kunde inte startas. Kolla: systemctl --user status xhu-ai-chat"
 fi
 
 # --- 6. Modeller ---
