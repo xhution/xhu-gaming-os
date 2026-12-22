@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Authors": [{ "Name": "Joachim Kantola" }],
+        "Description": "Startbild för xhu gaming OS",
+        "Id": "org.xhu.gaming.splash",
+        "License": "All rights reserved",
+        "Name": "xhu gaming OS"
+    },
+    "X-Plasma-APIVersion": "2"
+}
