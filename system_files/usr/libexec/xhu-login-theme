@@ -1,0 +1,9 @@
+#!/bin/bash
+# xhu gaming OS – ser till att inloggningsskärmen har xhu-bakgrunden (körs vid varje uppstart)
+BG="file:///usr/share/xhu-gaming-os/login/login-1920x1080.png"
+CONF=/etc/plasmalogin.conf
+command -v kwriteconfig6 >/dev/null || exit 0
+[ -e "$CONF" ] || touch "$CONF"
+kwriteconfig6 --file "$CONF" --group Greeter --key WallpaperPluginId org.kde.image
+kwriteconfig6 --file "$CONF" --group Greeter --group Wallpaper --group org.kde.image --group General --key Image "$BG"
+exit 0

@@ -46,6 +46,9 @@ if rpm -q plasma-login-manager >/dev/null 2>&1; then
     printf '\n[Greeter]\nWallpaperPluginId=org.kde.image\n\n[Greeter][Wallpaper][org.kde.image][General]\nImage=%s\n' "$LOGIN_BG" >> /etc/plasmalogin.conf
   fi
   echo "Plasma Login Manager – /etc/plasmalogin.conf:"; cat /etc/plasmalogin.conf
+  # Sätts även vid varje uppstart, ifall datorn har en egen äldre plasmalogin.conf
+  chmod 0755 /usr/libexec/xhu-login-theme
+  systemctl enable xhu-login-theme.service
 elif [ -d /usr/share/sddm/themes/breeze ]; then
   mkdir -p /etc/sddm.conf.d
   printf '[Theme]\nCurrent=breeze\n' > /etc/sddm.conf.d/zz-xhu.conf

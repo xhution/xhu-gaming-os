@@ -1,0 +1,10 @@
+[Unit]
+Description=xhu gaming OS – xhu-bakgrund på inloggningsskärmen
+Before=display-manager.service plasmalogin.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/xhu-login-theme
+
+[Install]
+WantedBy=multi-user.target
