@@ -18,8 +18,8 @@ REMOVE_PKGS=(
   kdeconnectd kde-connect kde-connect-libs krfb krdp
   # Felrapportering och supportverktyg
   abrt abrt-cli abrt-desktop sos
-  # Smartkort, iSCSI, NFS
-  pcsc-lite iscsi-initiator-utils nfs-utils
+  # iSCSI, NFS (smartkortsstödet pcsc-lite behövs av startsystemet – bara tjänsten stängs av)
+  iscsi-initiator-utils nfs-utils
   # Diskövervakning och RAID-övervakning
   smartmontools mdadm
 )
