@@ -2,6 +2,15 @@
 
 Ett gaming-OS byggt på [Bazzite](https://bazzite.gg).
 
+## Live-ISO
+Under **Actions → Bygg xhu live-ISO** finns färdiga ISO-filer att ladda ner (en för AMD/Intel och en för Nvidia).
+Skriv ISO:n till ett USB-minne med t.ex. [Fedora Media Writer](https://fedoraproject.org/workstation/download) eller Ventoy,
+starta datorn från USB-minnet och välj **Installera xhu gaming OS**.
+
+## Secure Boot
+Med Secure Boot på läggs en nyckel till under installationen. Vid nästa start visas en blå skärm:
+välj **Enroll MOK → Continue → Yes** och skriv lösenordet `universalblue`.
+
 ## Kom igång
 1. Skapa repot `xhu-gaming-os` på GitHub och ladda upp alla filer.
 2. Gå till fliken **Actions** och vänta tills bygget är klart (grön bock).

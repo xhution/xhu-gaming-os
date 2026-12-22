@@ -93,6 +93,9 @@ done
 # --- Hård rensning ---
 bash "$(dirname "$0")/debloat.sh"
 
+# --- Inga spår av Bazzite: bara xhu ---
+bash "$(dirname "$0")/debrand.sh"
+
 # --- Extra program ---
 dnf5 install -y htop
 
