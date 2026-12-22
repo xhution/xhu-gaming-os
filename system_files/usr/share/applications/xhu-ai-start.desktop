@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Starta AI
+Comment=Starta den lokala AI:n (Ollama + xhu AI-chatt)
+Exec=/usr/bin/xhu-ai-start
+Icon=xhu-ai-on
+Categories=Utility;

@@ -35,6 +35,16 @@ Du får då Ollama + en färdig AI-chatt (**xhu AI**, http://localhost:3000), an
 - Ollama i terminalen: `xhu-ollama list`
 - API för t.ex. OpenCode: `http://127.0.0.1:11434`
 
+## Spelläge: AI-paus, inspelning och streaming
+- **Spelvakten** känner av när ett spel startar (Steam, Lutris, Heroic). Då pausas den lokala AI:n och inspelning eller streaming startar automatiskt om du valt det. När spelet stängs stoppas inspelningen.
+- **Inspelning & streaming** (menyn, skrivbordet eller `ujust xhu-capture`): välj Inget / Spela in / Streama, mapp, plattform (Twitch, YouTube, Kick, egen RTMP), codec (H.264/HEVC/AV1), upplösning och bilder per sekund.
+- **Starta AI / Stäng av AI** finns som knappar på skrivbordet (`ujust xhu-ai-start`, `ujust xhu-ai-stop`).
+- Logg: `ujust xhu-gamewatch-log`
+
+## Rensning
+Skrivare, Waydroid, SSH-server, KDE Connect, felrapportering m.m. är borttagna, och onödiga bakgrundstjänster är avstängda (se `build_files/debloat.sh`). Bluetooth finns kvar.
+Behöver du en tjänst igen: `sudo systemctl unmask <tjänst>`.
+
 ## Anpassa
 - `build_files/build.sh` – installera/ta bort program, ändra inställningar
 - `system_files/` – egna filer (bakgrunder, configs) kopieras in i systemet

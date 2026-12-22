@@ -55,6 +55,29 @@ else
   echo "VARNING: okänd inloggningshanterare – inloggningsskärmen är oförändrad"
 fi
 
+# --- Inspelning och streaming: gpu-screen-recorder ---
+if ! rpm -q gpu-screen-recorder >/dev/null 2>&1; then
+  FV="$(rpm -E %fedora)"
+  REPO=/etc/yum.repos.d/xhu-gsr.repo
+  if curl -fsSL -o "$REPO" "https://copr.fedorainfracloud.org/coprs/brycensranch/gpu-screen-recorder-git/repo/fedora-${FV}/brycensranch-gpu-screen-recorder-git-fedora-${FV}.repo"; then
+    dnf5 install -y gpu-screen-recorder || echo "VARNING: gpu-screen-recorder kunde inte installeras"
+    rm -f "$REPO"
+  else
+    echo "VARNING: hittade inget gpu-screen-recorder-förråd för Fedora ${FV}"
+  fi
+fi
+if [ -x /usr/bin/gsr-kms-server ]; then
+  setcap cap_sys_admin+ep /usr/bin/gsr-kms-server || echo "VARNING: setcap på gsr-kms-server misslyckades"
+fi
+rpm -q gpu-screen-recorder || true
+
+# --- Spelvakten (pausar AI, startar inspelning/streaming när ett spel startar) ---
+chmod 0755 /usr/bin/xhu-gamewatch /usr/bin/xhu-ai-start /usr/bin/xhu-ai-stop /usr/bin/xhu-capture-setup /usr/bin/xhu-desktop-icons
+systemctl --global enable xhu-gamewatch.service
+
+# --- Hård rensning ---
+bash "$(dirname "$0")/debloat.sh"
+
 # --- Extra program ---
 dnf5 install -y htop
 

@@ -1,0 +1,10 @@
+#!/bin/bash
+# Startar den lokala AI:n (Ollama + xhu AI-chatt)
+if [ ! -f "$HOME/.config/containers/systemd/ollama.container" ]; then
+  notify-send -a "xhu AI" -i xhu-gaming-os "xhu AI" "Lokal AI är inte installerad än. Öppnar installationen…" 2>/dev/null
+  exec /usr/bin/xhu-ai-setup
+fi
+systemctl --user start ollama.service
+[ -f "$HOME/.config/containers/systemd/xhu-ai-chat.container" ] && systemctl --user start xhu-ai-chat.service
+notify-send -a "xhu AI" -i xhu-ai-on "xhu AI är på" "Den lokala AI:n är startad." 2>/dev/null
+exit 0

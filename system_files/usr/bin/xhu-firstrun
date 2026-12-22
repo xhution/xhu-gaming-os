@@ -1,19 +1,27 @@
 #!/bin/bash
-# xhu gaming OS – välkomstguide vid första inloggningen
+# xhu gaming OS – välkomstguider vid första inloggningen
 STATE="$HOME/.config/xhu"
 mkdir -p "$STATE"
-[ -f "$STATE/firstrun-done" ] && exit 0
-touch "$STATE/firstrun-done"
+HAS_QT=0
+python3 -c 'import PyQt6' 2>/dev/null && HAS_QT=1
 
 # Vänta tills skrivbordet har laddat klart
-sleep 8
-
-# Den grafiska guiden (har egen "Inte nu"-knapp)
-if python3 -c 'import PyQt6' 2>/dev/null; then
-  exec /usr/bin/xhu-ai-installer
+if [ ! -f "$STATE/capture-setup-done" ] || [ ! -f "$STATE/firstrun-done" ]; then
+  sleep 8
 fi
 
-# Reserv: enkel fråga
+# 1. Inspelning & streaming
+if [ ! -f "$STATE/capture-setup-done" ] && [ "$HAS_QT" = "1" ]; then
+  touch "$STATE/capture-setup-done"
+  /usr/bin/xhu-capture-setup
+fi
+
+# 2. Lokal AI
+[ -f "$STATE/firstrun-done" ] && exit 0
+touch "$STATE/firstrun-done"
+if [ "$HAS_QT" = "1" ]; then
+  exec /usr/bin/xhu-ai-installer
+fi
 if kdialog --title "Välkommen till xhu gaming OS" --yes-label "Installera" --no-label "Inte nu" --yesno "Vill du installera lokal AI?
 
 Du får Ollama, en färdig AI-chatt (xhu AI) och kan välja till Claude Code – allt körs på din egen dator.

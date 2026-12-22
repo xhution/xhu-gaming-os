@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Stäng av AI
+Comment=Stäng av den lokala AI:n och frigör grafikkortet
+Exec=/usr/bin/xhu-ai-stop
+Icon=xhu-ai-off
+Categories=Utility;

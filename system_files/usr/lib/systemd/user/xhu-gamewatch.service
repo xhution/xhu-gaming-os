@@ -1,0 +1,12 @@
+[Unit]
+Description=xhu gaming OS – spelvakt (pausar AI och startar inspelning/streaming när ett spel startar)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/xhu-gamewatch
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

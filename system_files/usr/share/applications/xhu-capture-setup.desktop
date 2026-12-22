@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Inspelning & streaming
+Comment=Välj om spel ska spelas in eller streamas automatiskt
+Exec=/usr/bin/xhu-capture-setup
+Icon=xhu-capture
+Categories=AudioVideo;Settings;

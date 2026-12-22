@@ -1,0 +1,484 @@
+#!/usr/bin/python3
+"""xhu gaming OS – guide för inspelning och streaming.
+
+Sparar valen i ~/.config/xhu/capture.conf. Spelvakten (xhu-gamewatch) läser filen och
+startar inspelning eller streaming automatiskt när ett spel startar.
+"""
+import os
+import shlex
+import subprocess
+import sys
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QFont, QFontDatabase, QIcon, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+CONF = os.path.expanduser(os.environ.get("XHU_CAPTURE_CONF", "~/.config/xhu/capture.conf"))
+
+LIME = "#BFFF00"
+MUTED = "#a8a8a8"
+
+STYLE = f"""
+QWidget#root {{ background: #0b0b0b; }}
+QWidget {{ color: #f2f2f2; font-size: 14px; }}
+QLabel#h1 {{ font-size: 28px; font-weight: 700; }}
+QLabel#muted {{ color: {MUTED}; }}
+QLabel#field {{ color: #9a9a9a; font-size: 11px; font-weight: 600; letter-spacing: 1px; }}
+QFrame#hline {{ background: #1f1f1f; max-height: 1px; min-height: 1px; }}
+QPushButton#primary {{ background: {LIME}; color: #0a0a0a; border: none; border-radius: 12px;
+    padding: 0 30px; min-height: 46px; font-size: 15px; font-weight: 600; }}
+QPushButton#primary:hover {{ background: #d4ff4d; }}
+QPushButton#ghost {{ background: transparent; color: #d8d8d8; border: 1px solid #333;
+    border-radius: 12px; padding: 0 22px; min-height: 46px; font-size: 15px; }}
+QPushButton#card {{ background: #141414; border: 2px solid #262626; border-radius: 16px; }}
+QPushButton#card:checked {{ border-color: {LIME}; background: #121a00; }}
+QPushButton#card:hover {{ border-color: #3a3a3a; }}
+QPushButton#card:checked:hover {{ border-color: #d4ff4d; }}
+QPushButton#seg {{ background: #141414; border: 1px solid #262626; border-radius: 10px;
+    min-height: 40px; padding: 0 14px; font-size: 14px; }}
+QPushButton#seg:checked {{ background: {LIME}; color: #0a0a0a; border-color: {LIME}; font-weight: 600; }}
+QPushButton#toggle {{ background: #141414; border: 1px solid #262626; border-radius: 12px;
+    min-height: 44px; text-align: left; padding: 0 14px; font-size: 14px; }}
+QPushButton#toggle:checked {{ border-color: {LIME}; background: #121a00; }}
+QLineEdit, QComboBox {{ background: #141414; border: 1px solid #2a2a2a; border-radius: 10px;
+    min-height: 40px; padding: 0 12px; font-size: 14px; color: #f2f2f2; }}
+QLineEdit:focus, QComboBox:focus {{ border-color: {LIME}; }}
+QComboBox::drop-down {{ border: none; width: 28px; }}
+QComboBox QAbstractItemView {{ background: #141414; color: #f2f2f2; selection-background-color: {LIME};
+    selection-color: #0a0a0a; border: 1px solid #2a2a2a; }}
+QPushButton:focus {{ outline: none; }}
+"""
+
+PLATFORMS = {
+    "twitch": ("Twitch", "rtmp://live.twitch.tv/app"),
+    "youtube": ("YouTube", "rtmp://a.rtmp.youtube.com/live2"),
+    "kick": ("Kick", ""),
+    "custom": ("Egen RTMP", ""),
+}
+CODECS = [("h264", "H.264 – fungerar överallt"), ("hevc", "HEVC (H.265) – mindre filer"),
+          ("av1", "AV1 – minst filer, kräver nyare grafikkort")]
+RESOLUTIONS = [("original", "Samma som skärmen"), ("3840x2160", "4K (3840×2160)"),
+               ("2560x1440", "1440p (2560×1440)"), ("1920x1080", "1080p (1920×1080)"),
+               ("1280x720", "720p (1280×720)")]
+FPS = [("60", "60 bilder/s"), ("30", "30 bilder/s"), ("120", "120 bilder/s"), ("144", "144 bilder/s")]
+QUALITY = [("very_high", "Mycket hög"), ("high", "Hög"), ("ultra", "Ultra (stora filer)"), ("medium", "Medel")]
+BITRATE = [("6000", "6000 kbit/s – 1080p60 (Twitch/Kick)"), ("4500", "4500 kbit/s – 1080p30"),
+           ("9000", "9000 kbit/s – 1440p (YouTube)"), ("20000", "20000 kbit/s – 4K (YouTube)")]
+
+
+def read_conf():
+    vals = {}
+    if os.path.exists(CONF):
+        for line in open(CONF, encoding="utf-8"):
+            line = line.strip()
+            if "=" in line and not line.startswith("#"):
+                k, _, v = line.partition("=")
+                try:
+                    vals[k] = shlex.split(v)[0] if v else ""
+                except ValueError:
+                    vals[k] = v
+    return vals
+
+
+def default_videos():
+    try:
+        d = subprocess.run(["xdg-user-dir", "VIDEOS"], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        d = ""
+    if not d or d == os.path.expanduser("~"):
+        d = os.path.expanduser("~/Videos")
+    return os.path.join(d, "xhu")
+
+
+def label(text, name=None, style=None, wrap=False):
+    lab = QLabel(text)
+    if name:
+        lab.setObjectName(name)
+    if style:
+        lab.setStyleSheet(style)
+    lab.setWordWrap(wrap)
+    lab.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    return lab
+
+
+def hline():
+    f = QFrame()
+    f.setObjectName("hline")
+    return f
+
+
+def combo(items, current):
+    c = QComboBox()
+    for key, text in items:
+        c.addItem(text, key)
+    idx = max(0, [k for k, _ in items].index(current) if current in [k for k, _ in items] else 0)
+    c.setCurrentIndex(idx)
+    return c
+
+
+def field(title, widget):
+    box = QWidget()
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(6)
+    lay.addWidget(label(title, "field"))
+    lay.addWidget(widget)
+    return box
+
+
+class Header(QFrame):
+    def __init__(self, step=None):
+        super().__init__()
+        self.setFixedHeight(64)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(28, 0, 28, 0)
+        lay.setSpacing(12)
+        logo = QLabel()
+        pm = QPixmap(LOGO)
+        if not pm.isNull():
+            logo.setPixmap(pm.scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation))
+        logo.setFixedSize(36, 36)
+        lay.addWidget(logo)
+        lay.addWidget(label("INSPELNING & STREAMING", style="font-size:16px; font-weight:700; letter-spacing:1px;"))
+        lay.addStretch(1)
+        if step:
+            for i in (1, 2):
+                dot = QLabel()
+                dot.setFixedSize(24 if i == step else 8, 6)
+                dot.setStyleSheet(f"background:{LIME if i == step else ('#4d6600' if i < step else '#333')}; border-radius:3px;")
+                lay.addWidget(dot)
+            lay.addSpacing(6)
+            lay.addWidget(label(f"Steg {step} av 2", style="color:#9a9a9a; font-size:13px;"))
+
+
+def page(step, margins=(40, 26, 40, 22)):
+    w = QWidget()
+    outer = QVBoxLayout(w)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.setSpacing(0)
+    outer.addWidget(Header(step))
+    outer.addWidget(hline())
+    body = QWidget()
+    blay = QVBoxLayout(body)
+    blay.setContentsMargins(*margins)
+    outer.addWidget(body, 1)
+    outer.addWidget(hline())
+    foot = QFrame()
+    foot.setFixedHeight(76)
+    flay = QHBoxLayout(foot)
+    flay.setContentsMargins(40, 0, 40, 0)
+    flay.setSpacing(12)
+    outer.addWidget(foot)
+    return w, blay, flay
+
+
+class ModeCard(QPushButton):
+    def __init__(self, symbol, title, text):
+        super().__init__()
+        self.setObjectName("card")
+        self.setCheckable(True)
+        self.setAutoExclusive(True)
+        self.setMinimumHeight(190)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 20)
+        lay.setSpacing(10)
+        icon = label(symbol, style=f"background:#1d2a00; color:{LIME}; border-radius:10px; font-size:20px; font-weight:800;")
+        icon.setFixedSize(44, 44)
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(icon)
+        lay.addWidget(label(title, style="font-size:19px; font-weight:600;"))
+        lay.addWidget(label(text, style=f"color:{MUTED}; font-size:14px;", wrap=True))
+        lay.addStretch(1)
+
+
+class Setup(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("root")
+        self.setWindowTitle("Inspelning & streaming")
+        self.setWindowIcon(QIcon(LOGO))
+        self.setFixedSize(960, 640)
+        self.conf = read_conf()
+        self.stack = QStackedWidget(self)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.stack)
+        self.stack.addWidget(self.build_mode())
+        self.stack.addWidget(self.build_settings())
+        self.stack.addWidget(self.build_done())
+
+    # ---- sida 1: läge
+    def build_mode(self):
+        w, body, foot = page(1)
+        body.setSpacing(18)
+        body.addWidget(label("Vill du spela in eller streama dina spel?", "h1"))
+        body.addWidget(label("Det startar automatiskt när ett spel startar och stoppas när du stänger spelet.", "muted"))
+        body.addSpacing(8)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        self.m_off = ModeCard("–", "Inget", "Inget spelas in eller streamas. Du kan ändra det senare.")
+        self.m_rec = ModeCard("●", "Spela in", "Varje spelomgång sparas som en videofil i den mapp du väljer.")
+        self.m_str = ModeCard("◉", "Streama", "Sänd live till Twitch, YouTube, Kick eller din egen server.")
+        for i, c in enumerate((self.m_off, self.m_rec, self.m_str)):
+            grid.addWidget(c, 0, i)
+        body.addLayout(grid)
+        body.addStretch(1)
+        mode = self.conf.get("XHU_CAPTURE_MODE", "record")
+        {"off": self.m_off, "stream": self.m_str}.get(mode, self.m_rec).setChecked(True)
+
+        later = QPushButton("Inte nu")
+        later.setObjectName("ghost")
+        later.clicked.connect(self.close)
+        nxt = QPushButton("Nästa")
+        nxt.setObjectName("primary")
+        nxt.clicked.connect(self.go_settings)
+        foot.addWidget(later)
+        foot.addStretch(1)
+        foot.addWidget(nxt)
+        return w
+
+    def mode(self):
+        return "record" if self.m_rec.isChecked() else ("stream" if self.m_str.isChecked() else "off")
+
+    def go_settings(self):
+        if self.mode() == "off":
+            self.save()
+            return
+        rec = self.mode() == "record"
+        self.title2.setText("Inspelning" if rec else "Streaming")
+        self.rec_box.setVisible(rec)
+        self.str_box.setVisible(not rec)
+        self.quality_f.setVisible(rec)
+        self.bitrate_f.setVisible(not rec)
+        self.stack.setCurrentIndex(1)
+
+    # ---- sida 2: inställningar
+    def build_settings(self):
+        w, body, foot = page(2)
+        body.setSpacing(14)
+        self.title2 = label("Inspelning", "h1")
+        body.addWidget(self.title2)
+
+        # Inspelning: mapp
+        self.rec_box = QWidget()
+        rl = QHBoxLayout(self.rec_box)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(10)
+        self.dir_edit = QLineEdit(self.conf.get("XHU_RECORD_DIR", default_videos()))
+        pick = QPushButton("Välj mapp…")
+        pick.setObjectName("ghost")
+        pick.setFixedHeight(42)
+        pick.clicked.connect(self.pick_dir)
+        rl.addWidget(field("VIDEOFILERNA SPARAS I", self.dir_edit), 1)
+        rl.addWidget(pick, 0, Qt.AlignmentFlag.AlignBottom)
+        body.addWidget(self.rec_box)
+
+        # Streaming: plattform, server, nyckel
+        self.str_box = QWidget()
+        sl = QVBoxLayout(self.str_box)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(10)
+        segs = QHBoxLayout()
+        segs.setSpacing(8)
+        self.seg_buttons = {}
+        cur_plat = self.conf.get("XHU_STREAM_PLATFORM", "twitch")
+        for key, (name, _) in PLATFORMS.items():
+            b = QPushButton(name)
+            b.setObjectName("seg")
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self.set_platform(k))
+            self.seg_buttons[key] = b
+            segs.addWidget(b)
+        segs.addStretch(1)
+        plat_w = QWidget()
+        plat_w.setLayout(segs)
+        segs.setContentsMargins(0, 0, 0, 0)
+        sl.addWidget(field("PLATTFORM", plat_w))
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        self.url_edit = QLineEdit(self.conf.get("XHU_STREAM_URL", ""))
+        self.key_edit = QLineEdit(self.conf.get("XHU_STREAM_KEY", ""))
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key_edit.setPlaceholderText("Klistra in din streamnyckel")
+        self.url_field = field("SERVER-ADRESS", self.url_edit)
+        row.addWidget(self.url_field, 3)
+        row.addWidget(field("STREAMNYCKEL", self.key_edit), 2)
+        sl.addLayout(row)
+        self.url_hint = label("", style="color:#9a9a9a; font-size:12px;")
+        sl.addWidget(self.url_hint)
+        body.addWidget(self.str_box)
+        self.seg_buttons.get(cur_plat, self.seg_buttons["twitch"]).setChecked(True)
+        self.set_platform(cur_plat if cur_plat in PLATFORMS else "twitch", keep_url=bool(self.url_edit.text()))
+
+        # Video
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(12)
+        self.codec = combo(CODECS, self.conf.get("XHU_CODEC", "h264"))
+        self.res = combo(RESOLUTIONS, self.conf.get("XHU_RES", "original"))
+        self.fps = combo(FPS, self.conf.get("XHU_FPS", "60"))
+        self.quality = combo(QUALITY, self.conf.get("XHU_QUALITY", "very_high"))
+        self.bitrate = combo(BITRATE, self.conf.get("XHU_STREAM_BITRATE", "6000"))
+        grid.addWidget(field("VIDEO-CODEC", self.codec), 0, 0)
+        grid.addWidget(field("UPPLÖSNING", self.res), 0, 1)
+        grid.addWidget(field("BILDER PER SEKUND", self.fps), 1, 0)
+        self.quality_f = field("KVALITET", self.quality)
+        self.bitrate_f = field("BITHASTIGHET", self.bitrate)
+        grid.addWidget(self.quality_f, 1, 1)
+        grid.addWidget(self.bitrate_f, 1, 1)
+        body.addLayout(grid)
+
+        # Val
+        toggles = QHBoxLayout()
+        toggles.setSpacing(10)
+        self.t_auto = self.toggle("Starta automatiskt med spelet", self.conf.get("XHU_CAPTURE_AUTO", "yes") == "yes")
+        self.t_mic = self.toggle("Ta med mikrofonen", self.conf.get("XHU_MIC", "no") == "yes")
+        self.t_ai = self.toggle("Pausa AI när ett spel startar", self.conf.get("XHU_AI_STOP_ON_GAME", "yes") == "yes")
+        for t in (self.t_auto, self.t_mic, self.t_ai):
+            toggles.addWidget(t)
+        body.addLayout(toggles)
+        body.addStretch(1)
+
+        back = QPushButton("Tillbaka")
+        back.setObjectName("ghost")
+        back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        save = QPushButton("Spara")
+        save.setObjectName("primary")
+        save.clicked.connect(self.save)
+        foot.addWidget(back)
+        foot.addStretch(1)
+        foot.addWidget(save)
+        return w
+
+    def toggle(self, text, on):
+        b = QPushButton()
+        b.setObjectName("toggle")
+        b.setCheckable(True)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def render(checked):
+            b.setText(("✓  " if checked else "○  ") + text)
+        b.toggled.connect(render)
+        b.setChecked(on)
+        render(on)
+        return b
+
+    def set_platform(self, key, keep_url=False):
+        name, url = PLATFORMS[key]
+        self.platform = key
+        if not keep_url:
+            self.url_edit.setText(url)
+        hints = {
+            "twitch": "Streamnyckeln hittar du på Twitch: Creator Dashboard → Inställningar → Stream.",
+            "youtube": "Streamnyckeln hittar du i YouTube Studio → Sänd live → Ström.",
+            "kick": "Kopiera Stream URL och Stream Key från Kick: Creator Dashboard → Settings → Stream URL & Key.",
+            "custom": "Ange din servers rtmp://- eller rtmps://-adress och nyckel (om den behövs).",
+        }
+        self.url_hint.setText(hints[key])
+        if key in ("twitch", "kick") and hasattr(self, "codec"):
+            self.codec.setCurrentIndex(0)   # Twitch och Kick tar emot H.264
+
+    def pick_dir(self):
+        d = QFileDialog.getExistingDirectory(self, "Välj mapp för inspelningar", self.dir_edit.text())
+        if d:
+            self.dir_edit.setText(d)
+
+    def save(self):
+        mode = self.mode()
+        vals = {
+            "XHU_CAPTURE_MODE": mode,
+            "XHU_CAPTURE_AUTO": "yes" if self.t_auto.isChecked() else "no",
+            "XHU_RECORD_DIR": self.dir_edit.text().strip() or default_videos(),
+            "XHU_STREAM_PLATFORM": getattr(self, "platform", "twitch"),
+            "XHU_STREAM_URL": self.url_edit.text().strip(),
+            "XHU_STREAM_KEY": self.key_edit.text().strip(),
+            "XHU_CODEC": self.codec.currentData(),
+            "XHU_RES": self.res.currentData(),
+            "XHU_FPS": self.fps.currentData(),
+            "XHU_QUALITY": self.quality.currentData(),
+            "XHU_STREAM_BITRATE": self.bitrate.currentData(),
+            "XHU_MIC": "yes" if self.t_mic.isChecked() else "no",
+            "XHU_AI_STOP_ON_GAME": "yes" if self.t_ai.isChecked() else "no",
+            "XHU_AI_RESTART_AFTER_GAME": self.conf.get("XHU_AI_RESTART_AFTER_GAME", "no"),
+            "XHU_GAME_PATTERNS": self.conf.get("XHU_GAME_PATTERNS", ""),
+        }
+        os.makedirs(os.path.dirname(CONF), exist_ok=True)
+        tmp = CONF + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("# xhu gaming OS – inspelning och streaming (ändras med 'Inspelning & streaming')\n")
+            for k, v in vals.items():
+                f.write(f"{k}={shlex.quote(v)}\n")
+        os.chmod(tmp, 0o600)   # streamnyckeln är hemlig
+        os.replace(tmp, CONF)
+        if mode == "record":
+            os.makedirs(vals["XHU_RECORD_DIR"], exist_ok=True)
+        self.show_done(vals)
+
+    # ---- sida 3: klart
+    def build_done(self):
+        w, body, foot = page(None, (40, 40, 40, 24))
+        body.setSpacing(12)
+        tick = label("✓", style=f"background:{LIME}; color:#0a0a0a; border-radius:38px; font-size:38px; font-weight:800;")
+        tick.setFixedSize(76, 76)
+        tick.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        body.addWidget(tick, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.done_title = label("Sparat!", style="font-size:32px; font-weight:700;")
+        body.addWidget(self.done_title, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.done_text = label("", "muted", wrap=True)
+        self.done_text.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        body.addWidget(self.done_text)
+        body.addStretch(1)
+        close = QPushButton("Stäng")
+        close.setObjectName("primary")
+        close.clicked.connect(self.close)
+        foot.addStretch(1)
+        foot.addWidget(close)
+        return w
+
+    def show_done(self, v):
+        res = dict(RESOLUTIONS)[v["XHU_RES"]]
+        codec = dict(CODECS)[v["XHU_CODEC"]].split(" –")[0]
+        auto = v["XHU_CAPTURE_AUTO"] == "yes"
+        if v["XHU_CAPTURE_MODE"] == "record":
+            self.done_title.setText("Inspelning är på!")
+            text = f"Spelen sparas i {v['XHU_RECORD_DIR']}\n{codec} · {res} · {v['XHU_FPS']} bilder/s"
+        elif v["XHU_CAPTURE_MODE"] == "stream":
+            self.done_title.setText("Streaming är på!")
+            text = f"{PLATFORMS[v['XHU_STREAM_PLATFORM']][0]} · {codec} · {res} · {v['XHU_FPS']} bilder/s"
+        else:
+            self.done_title.setText("Inget spelas in")
+            text = "Du kan slå på inspelning eller streaming när som helst med 'Inspelning & streaming' i menyn."
+            auto = False
+        if auto:
+            text += "\n\nStartar automatiskt när ett spel startar och stoppas när du stänger det."
+        if v["XHU_AI_STOP_ON_GAME"] == "yes":
+            text += "\nDen lokala AI:n pausas medan du spelar."
+        self.done_text.setText(text)
+        self.stack.setCurrentIndex(2)
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("Inspelning & streaming")
+    app.setDesktopFileName("xhu-capture-setup")
+    fams = QFontDatabase.families()
+    for fam in ("Inter", "Inter Variable", "Noto Sans"):
+        if fam in fams:
+            app.setFont(QFont(fam, 10))
+            break
+    app.setStyleSheet(STYLE)
+    w = Setup()
+    w.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

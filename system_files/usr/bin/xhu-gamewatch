@@ -1,0 +1,151 @@
+#!/bin/bash
+# xhu gaming OS – spelvakt
+# Känner av när ett spel startar och slutar. När ett spel startar:
+#   - pausas den lokala AI:n (om valt)
+#   - startar inspelning eller streaming automatiskt (om valt)
+# När spelet slutar stoppas inspelningen/streamen (och AI:n startas igen om valt).
+# Inställningar: ~/.config/xhu/capture.conf (skapas av "Inspelning & streaming")
+
+# Jobbkontroll på: annars ignorerar bakgrundsprocesser SIGINT och inspelningen sparas inte korrekt
+set -m
+
+CONF="$HOME/.config/xhu/capture.conf"
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/xhu-gamewatch"
+INTERVAL="${XHU_WATCH_INTERVAL:-3}"
+mkdir -p "$STATE_DIR"
+
+log() { echo "[xhu-gamewatch] $*"; }
+notify() { notify-send -a "xhu gaming OS" -i "${3:-xhu-gaming-os}" "$1" "$2" 2>/dev/null || true; }
+
+load_conf() {
+  XHU_CAPTURE_MODE=off XHU_CAPTURE_AUTO=yes XHU_RECORD_DIR="$HOME/Videos/xhu"
+  XHU_STREAM_URL="" XHU_STREAM_KEY="" XHU_CODEC=h264 XHU_RES=original XHU_FPS=60
+  XHU_QUALITY=very_high XHU_STREAM_BITRATE=6000 XHU_MIC=no
+  XHU_AI_STOP_ON_GAME=yes XHU_AI_RESTART_AFTER_GAME=no XHU_GAME_PATTERNS=""
+  # shellcheck disable=SC1090
+  [ -f "$CONF" ] && . "$CONF"
+}
+
+# Skriver ut "id|namn" för spelet som körs, eller inget
+detect_game() {
+  local line id name manifest
+  line=$(pgrep -af 'SteamLaunch AppId=[0-9]+' | head -n 1)
+  if [ -n "$line" ]; then
+    id=$(grep -oE 'AppId=[0-9]+' <<<"$line" | head -n 1 | cut -d= -f2)
+    name="Steam-spel $id"
+    for manifest in "$HOME/.local/share/Steam/steamapps/appmanifest_$id.acf" \
+                    "$HOME/.steam/steam/steamapps/appmanifest_$id.acf"; do
+      if [ -f "$manifest" ]; then
+        name=$(grep -m1 '"name"' "$manifest" | sed -E 's/.*"name"[[:space:]]*"([^"]*)".*/\1/')
+        break
+      fi
+    done
+    echo "steam-$id|$name"; return
+  fi
+  if pgrep -f 'lutris-wrapper' >/dev/null; then echo "lutris|Lutris-spel"; return; fi
+  if pgrep -f 'legendary.*launch|gogdl.*launch|nile.*launch' >/dev/null; then echo "heroic|Heroic-spel"; return; fi
+  if [ -n "$XHU_GAME_PATTERNS" ] && pgrep -f "$XHU_GAME_PATTERNS" >/dev/null; then echo "custom|Spel"; return; fi
+}
+
+safe_name() { tr -c 'A-Za-z0-9åäöÅÄÖ._-' '_' <<<"$1" | sed 's/_*$//'; }
+
+capture_args() {
+  ARGS=(-w screen -f "$XHU_FPS" -k "$XHU_CODEC" -cursor yes)
+  [ "$XHU_RES" != "original" ] && ARGS+=(-s "$XHU_RES")
+  if [ "$XHU_MIC" = "yes" ]; then ARGS+=(-a "default_output|default_input"); else ARGS+=(-a default_output); fi
+}
+
+start_capture() {
+  local name="$1" out
+  [ "$XHU_CAPTURE_AUTO" = "yes" ] || return
+  [ "$XHU_CAPTURE_MODE" = "record" ] || [ "$XHU_CAPTURE_MODE" = "stream" ] || return
+  if ! command -v gpu-screen-recorder >/dev/null; then
+    notify "Inspelning saknas" "gpu-screen-recorder är inte installerat." ; return
+  fi
+  capture_args
+  if [ "$XHU_CAPTURE_MODE" = "record" ]; then
+    mkdir -p "$XHU_RECORD_DIR"
+    out="$XHU_RECORD_DIR/$(safe_name "$name")_$(date +%Y-%m-%d_%H-%M-%S).mp4"
+    ARGS+=(-c mp4 -q "$XHU_QUALITY" -o "$out")
+    MSG="Spelar in: $name"
+  else
+    [ -n "$XHU_STREAM_URL" ] || { notify "Streaming" "Ingen server-adress är inställd."; return; }
+    out="${XHU_STREAM_URL%/}"
+    [ -n "$XHU_STREAM_KEY" ] && out="$out/$XHU_STREAM_KEY"
+    ARGS+=(-c flv -ac aac -bm cbr -q "$XHU_STREAM_BITRATE" -o "$out")
+    MSG="Streamar: $name"
+  fi
+  gpu-screen-recorder "${ARGS[@]}" >"$STATE_DIR/capture.log" 2>&1 &
+  echo $! > "$STATE_DIR/capture.pid"
+  sleep 2
+  if ! kill -0 "$(cat "$STATE_DIR/capture.pid")" 2>/dev/null; then
+    # Ingen hårdvarukodning (t.ex. i en virtuell maskin) – prova med processorn
+    if [ "$XHU_CAPTURE_MODE" = "record" ]; then
+      gpu-screen-recorder "${ARGS[@]}" -encoder cpu >"$STATE_DIR/capture.log" 2>&1 &
+      echo $! > "$STATE_DIR/capture.pid"; sleep 2
+    fi
+  fi
+  if kill -0 "$(cat "$STATE_DIR/capture.pid")" 2>/dev/null; then
+    log "$MSG"; notify "● $MSG" "Stoppas automatiskt när spelet stängs." xhu-capture
+  else
+    rm -f "$STATE_DIR/capture.pid"
+    notify "Inspelningen kunde inte starta" "Se $STATE_DIR/capture.log" xhu-capture
+  fi
+}
+
+stop_capture() {
+  local pid
+  [ -f "$STATE_DIR/capture.pid" ] || return
+  pid=$(cat "$STATE_DIR/capture.pid"); rm -f "$STATE_DIR/capture.pid"
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -INT "$pid"   # gpu-screen-recorder sparar filen vid SIGINT
+    for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+    kill -0 "$pid" 2>/dev/null && kill -TERM "$pid" 2>/dev/null
+    if [ "$XHU_CAPTURE_MODE" = "record" ]; then
+      notify "Inspelningen är sparad" "I $XHU_RECORD_DIR" xhu-capture
+    else
+      notify "Streamen är avslutad" "" xhu-capture
+    fi
+  fi
+}
+
+game_started() {
+  local id="$1" name="$2"
+  log "Spel startat: $name ($id)"
+  rm -f "$STATE_DIR/ai-was-on"
+  if [ "$XHU_AI_STOP_ON_GAME" = "yes" ] && systemctl --user is-active --quiet ollama.service; then
+    touch "$STATE_DIR/ai-was-on"
+    /usr/bin/xhu-ai-stop --quiet
+    notify "AI pausad" "$name startade – den lokala AI:n är avstängd så spelet får hela grafikkortet." xhu-ai-off
+  fi
+  start_capture "$name"
+}
+
+game_ended() {
+  log "Spel slutade: $1"
+  stop_capture
+  if [ "$XHU_AI_RESTART_AFTER_GAME" = "yes" ] && [ -f "$STATE_DIR/ai-was-on" ]; then
+    /usr/bin/xhu-ai-start
+  fi
+  rm -f "$STATE_DIR/ai-was-on"
+}
+
+trap 'stop_capture; exit 0' TERM INT
+
+CURRENT=""
+CURRENT_NAME=""
+log "Startad (kollar var ${INTERVAL}:e sekund)"
+while true; do
+  load_conf
+  g=$(detect_game)
+  gid="${g%%|*}"
+  if [ -n "$gid" ] && [ "$gid" != "$CURRENT" ]; then
+    [ -n "$CURRENT" ] && game_ended "$CURRENT_NAME"
+    CURRENT="$gid"; CURRENT_NAME="${g#*|}"
+    game_started "$CURRENT" "$CURRENT_NAME"
+  elif [ -z "$gid" ] && [ -n "$CURRENT" ]; then
+    game_ended "$CURRENT_NAME"
+    CURRENT=""; CURRENT_NAME=""
+  fi
+  sleep "$INTERVAL"
+done

@@ -199,12 +199,13 @@ Exec=xdg-open http://localhost:3000
 Icon=xhu-gaming-os
 Categories=Utility;
 EOF
-  if [ -d "$HOME/Desktop" ]; then
-    cp "$HOME/.local/share/applications/xhu-ai.desktop" "$HOME/Desktop/"
-    chmod +x "$HOME/Desktop/xhu-ai.desktop"
-  fi
+  DESK="$(xdg-user-dir DESKTOP 2>/dev/null)"; [ -n "$DESK" ] && [ "$DESK" != "$HOME" ] || DESK="$HOME/Desktop"
+  mkdir -p "$DESK"
+  cp "$HOME/.local/share/applications/xhu-ai.desktop" "$DESK/"
+  chmod +x "$DESK/xhu-ai.desktop"
   touch "$STATE/ai-installed"
 fi
+/usr/bin/xhu-desktop-icons || true
 
 echo "@@DONE"
 echo

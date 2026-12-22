@@ -1,0 +1,6 @@
+#!/bin/bash
+# Stänger av den lokala AI:n (frigör grafikkort och minne)
+systemctl --user stop xhu-ai-chat.service ollama.service 2>/dev/null
+[ "${1:-}" = "--quiet" ] && exit 0
+notify-send -a "xhu AI" -i xhu-ai-off "xhu AI är av" "Grafikkort och minne är frigjorda." 2>/dev/null
+exit 0

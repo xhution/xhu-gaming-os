@@ -16,3 +16,19 @@ xhu-ai-remove:
     rm -f ~/.local/bin/claude-local ~/.local/share/applications/claude-code-local.desktop ~/.config/xhu/claude-code-installed
     systemctl --user daemon-reload
     echo "Lokal AI borttagen. Modellerna ligger kvar i ~/.local/share/xhu-ai – ta bort mappen för att frigöra plats."
+
+# Starta den lokala AI:n
+xhu-ai-start:
+    /usr/bin/xhu-ai-start
+
+# Stäng av den lokala AI:n
+xhu-ai-stop:
+    /usr/bin/xhu-ai-stop
+
+# Inspelning och streaming (läge, mapp, codec, upplösning)
+xhu-capture:
+    /usr/bin/xhu-capture-setup
+
+# Visa vad spelvakten gör just nu
+xhu-gamewatch-log:
+    journalctl --user -u xhu-gamewatch -n 50 --no-pager

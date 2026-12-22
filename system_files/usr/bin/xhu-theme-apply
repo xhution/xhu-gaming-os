@@ -1,6 +1,6 @@
 #!/bin/bash
 # xhu gaming OS – sätter xhu-färgerna en gång per användare (och igen när temat får en ny version)
-VERSION=1
+VERSION=2
 STATE="$HOME/.config/xhu"
 mkdir -p "$STATE"
 [ -f "$STATE/theme-v$VERSION" ] && exit 0
@@ -16,3 +16,13 @@ if [ -n "$KW" ]; then
   "$KW" --file kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image --group General \
         --key Image "file:///usr/share/xhu-gaming-os/login/login-1920x1080.png"
 fi
+
+# Skrivbordsknappar: Starta AI, Stäng av AI, Inspelning & streaming
+/usr/bin/xhu-desktop-icons
+
+# Filindexering (Baloo) av – onödigt bakgrundsjobb på en speldator
+if [ -n "$KW" ]; then
+  "$KW" --file baloofilerc --group "Basic Settings" --key "Indexing-Enabled" false
+fi
+command -v balooctl6 >/dev/null && balooctl6 disable >/dev/null 2>&1
+exit 0
