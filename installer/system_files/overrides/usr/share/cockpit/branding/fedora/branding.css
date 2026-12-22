@@ -1,27 +1,68 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
+/* xhu gaming OS – installationsprogrammets utseende (svart + limegrönt) */
 #badge {
-    inline-size: 225px;
+    inline-size: 80px;
     block-size: 80px;
     background-image: url("logo.png");
     background-size: contain;
     background-repeat: no-repeat;
 }
 
+:root,
+.pf-v6-theme-dark,
 .anaconda {
-    /* Brand palette */
-    --brand-default-light: #0047ab;
-    --brand-default: #8a2be2;
-    --brand-default-dark: #0047ab;
+    /* Knappar, markeringar och fokus i xhu-grönt */
+    --pf-t--global--color--brand--default: #BFFF00;
+    --pf-t--global--color--brand--hover: #D4FF4D;
+    --pf-t--global--color--brand--clicked: #A8E000;
+    --pf-t--global--color--brand--accent--default: #BFFF00;
+    --pf-t--global--color--brand--accent--hover: #D4FF4D;
+    --pf-t--global--color--brand--accent--clicked: #A8E000;
+    --pf-t--global--text--color--on-brand--default: #0A0A0A;
+    --pf-t--global--text--color--on-brand--hover: #0A0A0A;
+    --pf-t--global--text--color--on-brand--clicked: #0A0A0A;
+    --pf-t--global--text--color--link--default: #BFFF00;
+    --pf-t--global--text--color--link--hover: #D4FF4D;
+    --pf-t--global--icon--color--brand--default: #BFFF00;
+    --pf-t--global--border--color--brand--default: #BFFF00;
+    --pf-t--global--border--color--clicked: #BFFF00;
+}
+
+.pf-v6-theme-dark,
+.pf-v6-theme-dark .anaconda {
+    /* Bakgrunder som xhu-guiderna */
+    --pf-t--global--background--color--primary--default: #0B0B0B;
+    --pf-t--global--background--color--secondary--default: #141414;
+    --pf-t--global--background--color--floating--default: #141414;
+}
+
+.anaconda {
+    /* Sidhuvudet: svart i stället för lila/blått */
+    --brand-default-light: #0B0B0B;
+    --brand-default: #141414;
+    --brand-default-dark: #0B0B0B;
 
     .logo {
         background-image: url("logo.png");
         filter: unset;
     }
 
-    /* Hide the whole section with "Enable root account". Might be not as reliable as it seems to be.
-     * TODO: Remove once a proper option to hide root account section is implemented in Anaconda WebUI.
-     * https://bugzilla.redhat.com/show_bug.cgi?id=2464088
-     */
+    /* Limegrön linje under sidhuvudet */
+    .pf-v6-c-masthead,
+    header {
+        border-block-end: 2px solid #BFFF00;
+    }
+
+    /* Primärknappar: svart text på grönt */
+    .pf-v6-c-button.pf-m-primary {
+        --pf-v6-c-button--m-primary--BackgroundColor: #BFFF00;
+        --pf-v6-c-button--m-primary--hover--BackgroundColor: #D4FF4D;
+        --pf-v6-c-button--m-primary--Color: #0A0A0A;
+        --pf-v6-c-button--m-primary--hover--Color: #0A0A0A;
+        --pf-v6-c-button--BorderRadius: 12px;
+    }
+
+    /* Göm "Aktivera root-konto" */
     .pf-v6-c-form__section:has(#anaconda-screen-accounts-root-account-enable-root-account) {
         display: none;
     }
