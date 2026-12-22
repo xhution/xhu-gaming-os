@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=xhu gaming OS – tema
+Exec=/usr/bin/xhu-theme-apply
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-autostart-phase=1

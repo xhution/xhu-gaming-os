@@ -1,0 +1,18 @@
+#!/bin/bash
+# xhu gaming OS – sätter xhu-färgerna en gång per användare (och igen när temat får en ny version)
+VERSION=1
+STATE="$HOME/.config/xhu"
+mkdir -p "$STATE"
+[ -f "$STATE/theme-v$VERSION" ] && exit 0
+
+sleep 3
+if command -v plasma-apply-colorscheme >/dev/null; then
+  plasma-apply-colorscheme XhuGaming && touch "$STATE/theme-v$VERSION"
+fi
+# Låsskärmen får xhu-bakgrunden
+KW=$(command -v kwriteconfig6 || command -v kwriteconfig5)
+if [ -n "$KW" ]; then
+  "$KW" --file kscreenlockerrc --group Greeter --key WallpaperPlugin org.kde.image
+  "$KW" --file kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image --group General \
+        --key Image "file:///usr/share/xhu-gaming-os/login/login-1920x1080.png"
+fi

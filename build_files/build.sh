@@ -28,6 +28,22 @@ dnf5 install -y rsms-inter-fonts || echo "VARNING: Inter-typsnittet kunde inte i
 mkdir -p /usr/share/ublue-os/just
 cat /usr/share/xhu-gaming-os/xhu.just >> /usr/share/ublue-os/just/60-custom.just
 
+# --- Utseende: färgschema, ikoner, inloggningsskärm ---
+chmod 0755 /usr/bin/xhu-theme-apply
+gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
+echo "Inloggning – installerat: $(rpm -q sddm plasma-login-manager 2>/dev/null | tr '\n' ' ')"
+ls /usr/share/sddm/themes 2>/dev/null || true
+grep -rh "^Current=" /etc/sddm.conf /etc/sddm.conf.d /usr/lib/sddm/sddm.conf.d 2>/dev/null || true
+# SDDM med Breeze-temat och xhu-bakgrunden
+if [ -d /usr/share/sddm/themes/breeze ]; then
+  mkdir -p /etc/sddm.conf.d
+  printf '[Theme]\nCurrent=breeze\n' > /etc/sddm.conf.d/zz-xhu.conf
+  printf '[General]\ntype=image\nbackground=/usr/share/xhu-gaming-os/login/login-1920x1080.png\n' \
+    > /usr/share/sddm/themes/breeze/theme.conf.user
+else
+  echo "VARNING: SDDM Breeze-tema saknas – inloggningsskärmen är oförändrad"
+fi
+
 # --- Extra program ---
 dnf5 install -y htop
 
