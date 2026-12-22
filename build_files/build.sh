@@ -90,6 +90,10 @@ for f in /usr/share/applications/*.desktop; do
   fi
 done
 
+# --- xhu Portal ersätter Bazzite Portal ---
+chmod 0755 /usr/bin/xhu-portal
+dnf5 install -y python3-pyyaml || true
+
 # --- Hård rensning ---
 bash "$(dirname "$0")/debloat.sh"
 

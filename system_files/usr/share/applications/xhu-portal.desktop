@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Portal
+Comment=Program, inställningar och verktyg för xhu gaming OS
+Exec=/usr/bin/xhu-portal
+Icon=xhu-portal
+Categories=System;Settings;
+Keywords=portal;installera;program;inställningar;

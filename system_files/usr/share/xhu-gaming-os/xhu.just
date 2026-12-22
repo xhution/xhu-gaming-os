@@ -36,3 +36,7 @@ xhu-gamewatch-log:
 # Uppdatera xhu gaming OS, program och behållare (xhu Updater)
 xhu-update:
     /usr/bin/xhu-updater --start
+
+# xhu Portal – program, inställningar och verktyg
+xhu-portal:
+    /usr/bin/xhu-portal

@@ -1,0 +1,330 @@
+#!/usr/bin/python3
+"""xhu gaming OS – xhu Portal.
+
+Samlar genvägar, program att installera och systemverktyg i xhu-designen.
+Egna xhu-sektioner överst. Program och verktyg hämtas från systemets befintliga
+verktygslista (/usr/share/yafti/yafti.yml), med allt som pekar på Bazzite bortfiltrerat.
+"""
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+from PyQt6.QtCore import QProcess, Qt, QTimer
+from PyQt6.QtGui import QFont, QFontDatabase, QIcon, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QScrollArea,
+    QStackedWidget, QVBoxLayout, QWidget,
+)
+
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+YAFTI = os.environ.get("XHU_YAFTI", "/usr/share/yafti/yafti.yml")
+AUTOSTART = os.path.expanduser("~/.config/autostart/xhu-portal.desktop")
+LIME = "#BFFF00"
+
+STYLE = f"""
+QWidget#root {{ background: #0b0b0b; }}
+QWidget {{ color: #f2f2f2; font-size: 14px; }}
+QFrame#hline {{ background: #1f1f1f; max-height: 1px; min-height: 1px; }}
+QPushButton#tab {{ background: #141414; border: 1px solid #262626; border-radius: 10px;
+    min-height: 38px; padding: 0 14px; font-size: 13px; }}
+QPushButton#tab:checked {{ background: {LIME}; color: #0a0a0a; border-color: {LIME}; font-weight: 600; }}
+QPushButton#tab:hover:!checked {{ border-color: #3a3a3a; }}
+QFrame#card {{ background: #141414; border: 1px solid #262626; border-radius: 14px; }}
+QFrame#card:hover {{ border-color: #3a3a3a; }}
+QPushButton#run {{ background: {LIME}; color: #0a0a0a; border: none; border-radius: 10px;
+    min-height: 36px; padding: 0 18px; font-size: 13px; font-weight: 600; }}
+QPushButton#run:hover {{ background: #d4ff4d; }}
+QPushButton#run::menu-indicator {{ image: none; width: 0; }}
+QLineEdit {{ background: #141414; border: 1px solid #2a2a2a; border-radius: 10px;
+    min-height: 40px; padding: 0 12px; font-size: 14px; }}
+QLineEdit:focus {{ border-color: {LIME}; }}
+QScrollArea {{ border: none; background: transparent; }}
+QScrollBar:vertical {{ background: transparent; width: 8px; }}
+QScrollBar::handle:vertical {{ background: #2a2a2a; border-radius: 4px; min-height: 30px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+QMenu {{ background: #141414; border: 1px solid #2a2a2a; padding: 6px; }}
+QMenu::item {{ padding: 8px 14px; border-radius: 6px; }}
+QMenu::item:selected {{ background: {LIME}; color: #0a0a0a; }}
+QPushButton#toggle {{ background: transparent; border: none; color: #a8a8a8; font-size: 13px; text-align: right; }}
+QPushButton:focus {{ outline: none; }}
+"""
+
+REPO = "https://github.com/xhution/xhu-gaming-os"
+
+# Egna xhu-sektioner (titel, beskrivning, kommando)
+XHU_WELCOME = [
+    ("xhu gaming OS på GitHub", "Nyheter, instruktioner och felrapporter.", f"xdg-open {REPO}"),
+    ("Uppdatera med xhu Updater", "Uppdatera systemet, program och behållare i ett svep.", "/usr/bin/xhu-updater"),
+    ("Inspelning & streaming", "Spela in eller streama automatiskt när ett spel startar.", "/usr/bin/xhu-capture-setup"),
+    ("Lokal AI", "Installera eller ändra AI-chatt och Claude Code.", "/usr/bin/xhu-ai-installer"),
+    ("Öppna Bazaar", "Programbutiken – Discord, Heroic, Viper och mycket mer.", "gtk4-launch io.github.kolunmi.Bazaar"),
+    ("Öppna Steam", "Ditt spelbibliotek.", "steam"),
+]
+XHU_MANAGE = [
+    ("Uppdatera systemet", "Öppnar xhu Updater.", "/usr/bin/xhu-updater"),
+    ("Starta AI", "Startar den lokala AI:n.", "/usr/bin/xhu-ai-start"),
+    ("Stäng av AI", "Frigör grafikkort och minne.", "/usr/bin/xhu-ai-stop"),
+    ("Visa spelvaktens logg", "Se när spel har startats och vad som spelats in.", "@term journalctl --user -u xhu-gamewatch -n 80 --no-pager"),
+    ("Gå tillbaka till förra versionen", "Startar förra versionen av systemet vid nästa omstart, om en uppdatering strulat.", "@term sudo bootc rollback && echo && echo 'Klart – starta om datorn.'"),
+    ("Starta om till UEFI/BIOS", "Startar om direkt till datorns UEFI-inställningar.", "systemctl reboot --firmware-setup"),
+]
+
+# Bazzite-saker som inte ska synas eller köras på xhu gaming OS
+SKIP = re.compile(r"brh |verify-image|bazzite buddy|docs\.bazzite|discord\.gg|discourse|reddit|rpm-ostree reset|"
+                  r"stable update track|testing update track|unverified", re.I)
+
+SV = {
+    "Install Applications": "Installera program",
+    "Get Media Apps": "Media och streaming",
+    "Manage Bazzite": "Systeminställningar",
+    "Tweak Systems": "Justera",
+    "Troubleshoot": "Felsök",
+}
+
+
+def rebrand(text):
+    text = text or ""
+    text = text.replace("Bazzite Updater", "xhu Updater").replace("bazzite-updater", "xhu-updater")
+    return re.sub(r"Bazzite", "xhu gaming OS", text)
+
+
+def needs_terminal(script):
+    return bool(re.search(r"\bujust\b|\bbrew\b|flatpak (install|uninstall|remove)|rpm-ostree|\bsudo\b|read -r|distrobox|bootc", script))
+
+
+def load_yafti():
+    try:
+        import yaml
+        data = yaml.safe_load(open(YAFTI, encoding="utf-8"))
+    except Exception:
+        return []
+    out = []
+    for screen in data.get("screens", []):
+        title = screen.get("title", "")
+        if title.startswith("Welcome"):
+            continue
+        items = []
+        for a in screen.get("actions", []):
+            blob = " ".join(str(a.get(k, "")) for k in ("title", "description", "script", "status_script"))
+            blob += " ".join(str(o.get("script", "")) + str(o.get("label", "")) for o in a.get("options", []) or [])
+            if SKIP.search(blob):
+                continue
+            opts = []
+            for o in a.get("options", []) or []:
+                if SKIP.search(str(o.get("script", "")) + str(o.get("label", ""))):
+                    continue
+                opts.append((rebrand(o.get("label", "")), rebrand(o.get("script", ""))))
+            items.append({
+                "title": rebrand(a.get("title", "")),
+                "desc": rebrand(a.get("description", "")),
+                "script": rebrand(a.get("script", "")),
+                "status": a.get("status_script", ""),
+                "options": opts,
+            })
+        if items:
+            out.append((SV.get(title, rebrand(title)), items))
+    return out
+
+
+def run_script(script):
+    if script.startswith("@term "):
+        script = script[6:]
+        term = True
+    else:
+        term = needs_terminal(script)
+    if term:
+        wrapped = f"{script}; echo; read -r -p 'Tryck Enter för att stänga…' _"
+        subprocess.Popen(["konsole", "-e", "bash", "-c", wrapped], start_new_session=True)
+    else:
+        subprocess.Popen(["bash", "-c", script], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def label(text, style=None, wrap=False):
+    lab = QLabel(text)
+    if style:
+        lab.setStyleSheet(style)
+    lab.setWordWrap(wrap)
+    return lab
+
+
+class Card(QFrame):
+    def __init__(self, title, desc, script=None, options=None, status=None):
+        super().__init__()
+        self.setObjectName("card")
+        self.search_text = f"{title} {desc}".lower()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(18, 14, 14, 14)
+        lay.setSpacing(14)
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(label(title, "font-size:15px; font-weight:600;"))
+        self.badge = label("", f"color:{LIME}; font-size:11px; font-weight:600;")
+        top.addWidget(self.badge)
+        top.addStretch(1)
+        col.addLayout(top)
+        if desc:
+            col.addWidget(label(desc, "color:#a8a8a8; font-size:13px;", wrap=True))
+        lay.addLayout(col, 1)
+        btn = QPushButton("Öppna" if not options else "Välj ▾")
+        btn.setObjectName("run")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        if options:
+            menu = QMenu(btn)
+            for lab_text, scr in options:
+                menu.addAction(lab_text, lambda s=scr: run_script(s))
+            btn.setMenu(menu)
+        else:
+            btn.clicked.connect(lambda: run_script(script))
+        lay.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        if status:
+            self.status_proc = QProcess(self)
+            self.status_proc.finished.connect(self.on_status)
+            QTimer.singleShot(300, lambda: self.status_proc.start("bash", ["-c", f"timeout 8 {status} 2>/dev/null | tail -n 1"]))
+
+    def on_status(self, *_):
+        txt = bytes(self.status_proc.readAllStandardOutput()).decode("utf-8", "replace").strip()
+        txt = re.sub(r"\x1b\[[0-9;]*m", "", txt)
+        if txt and len(txt) <= 32:
+            self.badge.setText(txt.upper())
+
+
+class Portal(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("root")
+        self.setWindowTitle("xhu Portal")
+        self.setWindowIcon(QIcon(LOGO))
+        self.resize(980, 680)
+        self.setMinimumSize(760, 520)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        head = QFrame()
+        head.setFixedHeight(64)
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(28, 0, 28, 0)
+        hl.setSpacing(12)
+        logo = QLabel()
+        pm = QPixmap(LOGO)
+        if not pm.isNull():
+            logo.setPixmap(pm.scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        logo.setFixedSize(36, 36)
+        hl.addWidget(logo)
+        hl.addWidget(label("XHU PORTAL", "font-size:16px; font-weight:700; letter-spacing:1px;"))
+        hl.addStretch(1)
+        self.auto_btn = QPushButton()
+        self.auto_btn.setObjectName("toggle")
+        self.auto_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.auto_btn.clicked.connect(self.toggle_autostart)
+        self.update_auto()
+        hl.addWidget(self.auto_btn)
+        outer.addWidget(head)
+        line = QFrame()
+        line.setObjectName("hline")
+        outer.addWidget(line)
+
+        body = QVBoxLayout()
+        body.setContentsMargins(28, 18, 28, 18)
+        body.setSpacing(14)
+        outer.addLayout(body, 1)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Sök program och verktyg")
+        self.search.textChanged.connect(self.filter)
+        body.addWidget(self.search)
+
+        sections = [("Välkommen", [dict(title=t, desc=d, script=s, options=None, status=None) for t, d, s in XHU_WELCOME]),
+                    ("Hantera xhu", [dict(title=t, desc=d, script=s, options=None, status=None) for t, d, s in XHU_MANAGE])]
+        for name, items in load_yafti():
+            if name == "Systeminställningar":
+                sections[1][1].extend(items)
+            else:
+                sections.append((name, items))
+
+        tabs = QHBoxLayout()
+        tabs.setSpacing(8)
+        self.stack = QStackedWidget()
+        self.tab_buttons = []
+        self.cards = []
+        for i, (name, items) in enumerate(sections):
+            b = QPushButton(name)
+            b.setObjectName("tab")
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, idx=i: self.stack.setCurrentIndex(idx))
+            tabs.addWidget(b)
+            self.tab_buttons.append(b)
+            self.stack.addWidget(self.build_page(items))
+        tabs.addStretch(1)
+        self.tab_buttons[0].setChecked(True)
+        body.addLayout(tabs)
+        body.addWidget(self.stack, 1)
+
+    def build_page(self, items):
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.viewport().setStyleSheet("background: #0b0b0b;")
+        inner = QWidget()
+        inner.setStyleSheet("background: #0b0b0b;")
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(10)
+        for it in items:
+            c = Card(it["title"], it["desc"], it.get("script"), it.get("options"), it.get("status"))
+            self.cards.append(c)
+            lay.addWidget(c)
+        lay.addStretch(1)
+        area.setWidget(inner)
+        return area
+
+    def filter(self, text):
+        t = text.lower().strip()
+        for c in self.cards:
+            c.setVisible(not t or t in c.search_text)
+        if t:
+            # visa första fliken som har träffar
+            for i in range(self.stack.count()):
+                page = self.stack.widget(i).widget()
+                if any(c.isVisible() and c.parent() is page for c in self.cards):
+                    self.stack.setCurrentIndex(i)
+                    self.tab_buttons[i].setChecked(True)
+                    break
+
+    def update_auto(self):
+        on = os.path.exists(AUTOSTART)
+        self.auto_btn.setText(("✓ " if on else "○ ") + "Öppna vid inloggning")
+
+    def toggle_autostart(self):
+        if os.path.exists(AUTOSTART):
+            os.remove(AUTOSTART)
+        else:
+            os.makedirs(os.path.dirname(AUTOSTART), exist_ok=True)
+            with open(AUTOSTART, "w") as f:
+                f.write("[Desktop Entry]\nType=Application\nName=xhu Portal\nExec=/usr/bin/xhu-portal\nIcon=xhu-portal\nX-GNOME-Autostart-enabled=true\n")
+        self.update_auto()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("xhu Portal")
+    app.setDesktopFileName("xhu-portal")
+    fams = QFontDatabase.families()
+    for fam in ("Inter", "Inter Variable", "Noto Sans"):
+        if fam in fams:
+            app.setFont(QFont(fam, 10))
+            break
+    app.setStyleSheet(STYLE)
+    w = Portal()
+    w.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

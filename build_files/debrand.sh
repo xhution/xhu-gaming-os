@@ -93,7 +93,7 @@ echo "==> Autostart och menyposter"
 rm -f /etc/skel/.config/autostart/bazzite-portal.desktop \
       /etc/xdg/autostart/bazzite-announcement.desktop 2>/dev/null || true
 for f in /usr/share/applications/*.desktop; do
-  case "$(basename "$f")" in xhu-*) continue ;; esac
+  case "$(basename "$f")" in xhu-*|bazzite-steam-bpm.desktop) continue ;; esac
   if grep -qiE '^Name(\[[^]]*\])?=.*bazzite' "$f" || [[ "$(basename "$f")" == *bazzite* ]]; then
     echo "  döljer: $(basename "$f")"
     sed -i '/^NoDisplay=/d' "$f"
