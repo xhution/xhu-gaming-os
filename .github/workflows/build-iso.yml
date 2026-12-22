@@ -1,0 +1,91 @@
+name: Bygg xhu live-ISO
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - installer/**
+      - .github/workflows/build-iso.yml
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: build-iso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image_name: [xhu-gaming-os, xhu-gaming-os-nvidia]
+    steps:
+      - name: Frigör diskutrymme
+        uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
+        with:
+          tool-cache: true
+
+      - name: Lagring för podman (btrfs på /mnt)
+        run: |
+          sudo truncate -s 110G /mnt/podman-storage.img
+          sudo mkfs.btrfs -f -m single -d single /mnt/podman-storage.img
+          sudo podman system reset --force
+          sudo systemctl stop podman.service || true
+          LOOP=$(sudo losetup --find --show --direct-io=on /mnt/podman-storage.img)
+          sudo mkdir -p /mnt/podman-storage
+          sudo mount -o compress-force=zstd:2,discard=async,noatime "$LOOP" /mnt/podman-storage
+          sudo mkdir -p /mnt/podman-storage/storage /mnt/podman-storage/tmp
+          sudo mount --bind /mnt/podman-storage/storage /var/lib/containers/storage
+          sudo systemctl start podman.service || true
+
+      - uses: actions/checkout@v4
+
+      - name: Bygg live-miljön
+        run: |
+          OWNER="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          # Live-skrivbordet körs alltid på AMD/Intel-versionen; installationen är den valda versionen
+          BASE_IMAGE="ghcr.io/${OWNER}/xhu-gaming-os:latest"
+          INSTALL_IMAGE_PAYLOAD="ghcr.io/${OWNER}/${{ matrix.image_name }}:latest"
+          sudo env TMPDIR=/mnt/podman-storage/tmp podman build \
+            --cap-add sys_admin \
+            --security-opt label=disable \
+            --build-arg BASE_IMAGE="$BASE_IMAGE" \
+            --build-arg INSTALL_IMAGE_PAYLOAD="$INSTALL_IMAGE_PAYLOAD" \
+            --build-arg FLATPAK_DIR_SHORTNAME=kde_flatpaks \
+            -t localhost/payload:latest installer/
+
+      - name: Diskutrymme
+        if: always()
+        run: sudo df -h
+
+      - name: Bygg ISO
+        id: build
+        uses: ublue-os/titanoboa@cb43b4bd9a015fa70dd12a92668fb8d928128416
+        with:
+          image-ref: localhost/payload:latest
+          iso-dest: ${{ matrix.image_name }}-live-amd64.iso
+
+      - name: Förbered nedladdning
+        id: upload-directory
+        run: |
+          UP=${{ github.workspace }}/upload
+          ISO=${{ steps.build.outputs.iso-dest }}
+          mkdir -p "$UP"
+          sudo mv "$ISO" "$UP/"
+          sudo chown -R "$(id -u):$(id -g)" "$UP"
+          (cd "$UP" && sha256sum "$(basename "$ISO")" | tee "$(basename "$ISO")-CHECKSUM")
+          ls -lh "$UP"
+          echo "dir=$UP" >> "$GITHUB_OUTPUT"
+
+      - name: Ladda upp ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.image_name }}-live-iso
+          path: ${{ steps.upload-directory.outputs.dir }}
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

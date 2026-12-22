@@ -1,0 +1,10 @@
+label: "XHU-Live"
+grub2:
+  timeout: 3
+  entries:
+    - name: "Starta xhu gaming OS (installera)"
+      linux: "/images/pxeboot/vmlinuz quiet rhgb root=live:CDLABEL=XHU-Live enforcing=0 rd.live.image"
+      initrd: "/images/pxeboot/initrd.img"
+    - name: "Starta xhu gaming OS (enkel grafik)"
+      linux: "/images/pxeboot/vmlinuz quiet rhgb root=live:CDLABEL=XHU-Live enforcing=0 rd.live.image nomodeset"
+      initrd: "/images/pxeboot/initrd.img"

@@ -94,7 +94,7 @@ rm -f /etc/skel/.config/autostart/bazzite-portal.desktop \
       /etc/xdg/autostart/bazzite-announcement.desktop 2>/dev/null || true
 for f in /usr/share/applications/*.desktop; do
   case "$(basename "$f")" in xhu-*) continue ;; esac
-  if grep -qiE '^Name(\[[^]]*\])?=.*bazzite' "$f"; then
+  if grep -qiE '^Name(\[[^]]*\])?=.*bazzite' "$f" || [[ "$(basename "$f")" == *bazzite* ]]; then
     echo "  döljer: $(basename "$f")"
     sed -i '/^NoDisplay=/d' "$f"
     sed -i '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$f"
