@@ -40,7 +40,8 @@ QPushButton#run::menu-indicator {{ image: none; width: 0; }}
 QLineEdit {{ background: #141414; border: 1px solid #2a2a2a; border-radius: 10px;
     min-height: 40px; padding: 0 12px; font-size: 14px; }}
 QLineEdit:focus {{ border-color: {LIME}; }}
-QScrollArea {{ border: none; background: transparent; }}
+QScrollArea {{ border: none; background: #0b0b0b; }}
+QWidget#inner {{ background: #0b0b0b; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; }}
 QScrollBar::handle:vertical {{ background: #2a2a2a; border-radius: 4px; min-height: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
@@ -270,9 +271,9 @@ class Portal(QWidget):
     def build_page(self, items):
         area = QScrollArea()
         area.setWidgetResizable(True)
-        area.viewport().setStyleSheet("background: #0b0b0b;")
+        area.viewport().setObjectName("inner")
         inner = QWidget()
-        inner.setStyleSheet("background: #0b0b0b;")
+        inner.setObjectName("inner")
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(0, 0, 6, 0)
         lay.setSpacing(10)
