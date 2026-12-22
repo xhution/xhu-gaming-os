@@ -34,14 +34,25 @@ gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
 echo "Inloggning – installerat: $(rpm -q sddm plasma-login-manager 2>/dev/null | tr '\n' ' ')"
 ls /usr/share/sddm/themes 2>/dev/null || true
 grep -rh "^Current=" /etc/sddm.conf /etc/sddm.conf.d /usr/lib/sddm/sddm.conf.d 2>/dev/null || true
-# SDDM med Breeze-temat och xhu-bakgrunden
-if [ -d /usr/share/sddm/themes/breeze ]; then
+# Inloggningsskärmen: Plasma Login Manager (Bazzite på Plasma 6.6+), annars SDDM
+LOGIN_BG="file:///usr/share/xhu-gaming-os/login/login-1920x1080.png"
+if rpm -q plasma-login-manager >/dev/null 2>&1; then
+  # Bakgrunden måste ligga i /etc/plasmalogin.conf (filer i plasmalogin.conf.d ignoreras för bakgrund)
+  touch /etc/plasmalogin.conf
+  if command -v kwriteconfig6 >/dev/null; then
+    kwriteconfig6 --file /etc/plasmalogin.conf --group Greeter --key WallpaperPluginId org.kde.image
+    kwriteconfig6 --file /etc/plasmalogin.conf --group Greeter --group Wallpaper --group org.kde.image --group General --key Image "$LOGIN_BG"
+  else
+    printf '\n[Greeter]\nWallpaperPluginId=org.kde.image\n\n[Greeter][Wallpaper][org.kde.image][General]\nImage=%s\n' "$LOGIN_BG" >> /etc/plasmalogin.conf
+  fi
+  echo "Plasma Login Manager – /etc/plasmalogin.conf:"; cat /etc/plasmalogin.conf
+elif [ -d /usr/share/sddm/themes/breeze ]; then
   mkdir -p /etc/sddm.conf.d
   printf '[Theme]\nCurrent=breeze\n' > /etc/sddm.conf.d/zz-xhu.conf
   printf '[General]\ntype=image\nbackground=/usr/share/xhu-gaming-os/login/login-1920x1080.png\n' \
     > /usr/share/sddm/themes/breeze/theme.conf.user
 else
-  echo "VARNING: SDDM Breeze-tema saknas – inloggningsskärmen är oförändrad"
+  echo "VARNING: okänd inloggningshanterare – inloggningsskärmen är oförändrad"
 fi
 
 # --- Extra program ---
