@@ -2,8 +2,11 @@
 
 󰟀 `${MOTD_GREENBOOT}`
 
+${MOTD_XHU_STATUS}
+
 |  Kommando | Vad det gör |
 | ------- | ----------- |
+| `status` | Live-status för xhu-apparna och inspelningen |
 | `xhu-hjalp` | Flikar, genvägar och kortkommandon |
 | `uppdatera` | Uppdatera systemet (xhu Updater) |
 | `portal` | Öppna xhu Portal |

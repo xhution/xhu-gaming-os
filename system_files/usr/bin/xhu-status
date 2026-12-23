@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""xhu gaming OS – status för xhu-apparna.
+
+  xhu-status            visar status i färg
+  xhu-status -w         uppdateras live (Ctrl+C avslutar)
+  xhu-status --json     för xhu Portal
+  xhu-status --markdown för terminalhälsningen
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xhu-gamewatch")
+QUADLETS = os.path.join(HOME, ".config/containers/systemd")
+CONF = os.path.join(HOME, ".config/xhu/capture.conf")
+PLATFORMS = {"twitch": "Twitch", "youtube": "YouTube", "kick": "Kick", "custom": "egen server"}
+
+
+def read(path):
+    try:
+        with open(path) as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def load_conf():
+    conf = {}
+    for line in read(CONF).splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            key, _, val = line.partition("=")
+            try:
+                parts = shlex.split(val)
+                conf[key.strip()] = parts[0] if parts else ""
+            except ValueError:
+                pass
+    return conf
+
+
+def active(units):
+    try:
+        out = subprocess.run(["systemctl", "--user", "is-active", *units],
+                             capture_output=True, text=True, timeout=3).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        out = []
+    out += ["unknown"] * (len(units) - len(out))
+    return {u: s == "active" for u, s in zip(units, out)}
+
+
+def alive(pidfile):
+    pid = read(pidfile)
+    if not pid.isdigit():
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def duration(since):
+    try:
+        secs = max(0, int(time.time()) - int(since))
+    except ValueError:
+        return ""
+    h, rest = divmod(secs, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def collect():
+    """Returnerar en lista med (namn, läge, text). Läge: on, off, rec, live, wait, warn, none."""
+    ai_installed = os.path.exists(os.path.join(QUADLETS, "ollama.container"))
+    chat_installed = os.path.exists(os.path.join(QUADLETS, "xhu-ai-chat.container"))
+    st = active(["xhu-gamewatch.service", "ollama.service", "xhu-ai-chat.service"])
+    conf = load_conf()
+    game = read(os.path.join(RUN, "game"))
+    rows = []
+
+    rows.append(("Spelvakt", "on", "Igång – känner av spel") if st["xhu-gamewatch.service"]
+                else ("Spelvakt", "warn", "Stoppad – starta med: systemctl --user start xhu-gamewatch"))
+    rows.append(("Spel", "on", game) if game else ("Spel", "none", "Inget spel igång"))
+
+    if alive(os.path.join(RUN, "capture.pid")):
+        mode = read(os.path.join(RUN, "capture.mode"))
+        tid = duration(read(os.path.join(RUN, "capture.since")))
+        target = read(os.path.join(RUN, "capture.target"))
+        if mode == "stream":
+            rows.append(("Inspelning", "live", f"Streamar till {PLATFORMS.get(target, target)} · {tid}"))
+        else:
+            rows.append(("Inspelning", "rec", f"Spelar in · {tid} · {os.path.basename(target)}"))
+    else:
+        mode = conf.get("XHU_CAPTURE_MODE", "off")
+        auto = conf.get("XHU_CAPTURE_AUTO", "yes") == "yes"
+        if mode == "record" and auto:
+            rows.append(("Inspelning", "wait", "Väntar – spelar in när ett spel startar"))
+        elif mode == "stream" and auto:
+            plat = PLATFORMS.get(conf.get("XHU_STREAM_PLATFORM", ""), "servern")
+            rows.append(("Inspelning", "wait", f"Väntar – streamar till {plat} när ett spel startar"))
+        else:
+            rows.append(("Inspelning", "off", "Av"))
+
+    if not ai_installed:
+        rows.append(("Lokal AI", "none", "Inte installerad"))
+    else:
+        paused = os.path.exists(os.path.join(RUN, "ai-was-on"))
+        if st["ollama.service"]:
+            rows.append(("Lokal AI", "on", "På"))
+        elif paused and game:
+            rows.append(("Lokal AI", "off", "Pausad under spelet"))
+        else:
+            rows.append(("Lokal AI", "off", "Av"))
+        if chat_installed:
+            rows.append(("xhu AI-chatt", "on", "På – http://localhost:3000") if st["xhu-ai-chat.service"]
+                        else ("xhu AI-chatt", "off", "Av"))
+    return rows
+
+
+DOT = {"on": "🟢", "rec": "🔴", "live": "🟣", "wait": "🟡", "off": "⚪", "warn": "🟠", "none": "⚫"}
+ANSI = {"on": "38;2;191;255;0", "rec": "38;2;255;70;70", "live": "38;2;200;120;255",
+        "wait": "38;2;255;214;10", "off": "38;2;150;150;150", "warn": "38;2;255;150;50",
+        "none": "38;2;90;90;90"}
+
+
+def print_color(rows):
+    print("\n\033[38;2;191;255;0;1mxhu status\033[0m")
+    for name, mode, text in rows:
+        print(f"  \033[{ANSI[mode]}m●\033[0m \033[1;97m{name:<14}\033[0m {text}")
+    print()
+
+
+def main():
+    args = sys.argv[1:]
+    if "--json" in args:
+        print(json.dumps([{"name": n, "state": m, "text": t} for n, m, t in collect()], ensure_ascii=False))
+    elif "--markdown" in args:
+        print("| Status | |\n| ------ | --- |")
+        for name, mode, text in collect():
+            print(f"| {DOT[mode]} {name} | {text.replace('|', '/')} |")
+    elif "-w" in args or "--watch" in args:
+        try:
+            while True:
+                sys.stdout.write("\033[H\033[2J")
+                print_color(collect())
+                print("\033[38;2;150;150;150m  Uppdateras varannan sekund · Ctrl+C avslutar\033[0m")
+                time.sleep(2)
+        except KeyboardInterrupt:
+            print()
+    else:
+        print_color(collect())
+
+
+if __name__ == "__main__":
+    main()

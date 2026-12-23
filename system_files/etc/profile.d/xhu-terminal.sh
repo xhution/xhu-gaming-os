@@ -37,6 +37,7 @@ alias ai-stop='xhu-ai-stop'
 alias inspelning='xhu-capture-setup'
 alias spellogg='journalctl --user -u xhu-gamewatch -f'
 alias rensa='clear'
+alias status='xhu-status -w'
 
 mkcd() { mkdir -p -- "$1" && cd -- "$1"; }
 
@@ -63,6 +64,7 @@ ${W}xhu-kommandon${N}
   ${G}uppdatera${N}   xhu Updater          ${G}portal${N}      xhu Portal
   ${G}ai-start${N}    starta lokal AI      ${G}ai-stop${N}     stäng av AI
   ${G}inspelning${N}  inspelning/stream    ${G}spellogg${N}    följ spelvakten
+  ${G}status${N}      live-status (AI, spelvakt, inspelning)
   ${G}ll / la${N}     lista filer          ${G}mkcd namn${N}   skapa mapp och gå in
   ${D}Skriv bara ett mappnamn för att gå in i den.${N}
 

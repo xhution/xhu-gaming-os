@@ -57,6 +57,10 @@ mkdir -p /usr/share/ublue-os/motd
 cp /usr/share/xhu-gaming-os/motd/template.md /usr/share/ublue-os/motd/template.md
 cp /usr/share/xhu-gaming-os/motd/template.md /usr/share/ublue-os/motd/template.sv.md
 rm -rf /usr/share/ublue-os/motd/tips 2>/dev/null || true
+# Status för xhu-apparna i hälsningen
+if [ -f /usr/share/ublue-os/motd/env.sh ] && ! grep -q MOTD_XHU_STATUS /usr/share/ublue-os/motd/env.sh; then
+  echo 'export MOTD_XHU_STATUS="$(/usr/bin/xhu-status --markdown 2>/dev/null)"' >> /usr/share/ublue-os/motd/env.sh
+fi
 python3 "$(dirname "$0")/motd-recolor.py" /usr/share/ublue-os/motd/themes || true
 
 echo "==> fastfetch"

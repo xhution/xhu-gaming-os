@@ -86,6 +86,11 @@ start_capture() {
     fi
   fi
   if kill -0 "$(cat "$STATE_DIR/capture.pid")" 2>/dev/null; then
+    # Status för xhu-status / xhu Portal
+    echo "$XHU_CAPTURE_MODE" > "$STATE_DIR/capture.mode"
+    date +%s > "$STATE_DIR/capture.since"
+    if [ "$XHU_CAPTURE_MODE" = "record" ]; then echo "$out" > "$STATE_DIR/capture.target"
+    else echo "${XHU_STREAM_PLATFORM:-egen server}" > "$STATE_DIR/capture.target"; fi
     log "$MSG"; notify "● $MSG" "Stoppas automatiskt när spelet stängs." xhu-capture
   else
     rm -f "$STATE_DIR/capture.pid"
@@ -96,7 +101,7 @@ start_capture() {
 stop_capture() {
   local pid
   [ -f "$STATE_DIR/capture.pid" ] || return
-  pid=$(cat "$STATE_DIR/capture.pid"); rm -f "$STATE_DIR/capture.pid"
+  pid=$(cat "$STATE_DIR/capture.pid"); rm -f "$STATE_DIR/capture.pid" "$STATE_DIR"/capture.{mode,since,target}
   if kill -0 "$pid" 2>/dev/null; then
     kill -INT "$pid"   # gpu-screen-recorder sparar filen vid SIGINT
     for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
@@ -112,6 +117,7 @@ stop_capture() {
 game_started() {
   local id="$1" name="$2"
   log "Spel startat: $name ($id)"
+  echo "$name" > "$STATE_DIR/game"
   rm -f "$STATE_DIR/ai-was-on"
   if [ "$XHU_AI_STOP_ON_GAME" = "yes" ] && systemctl --user is-active --quiet ollama.service; then
     touch "$STATE_DIR/ai-was-on"
@@ -123,6 +129,7 @@ game_started() {
 
 game_ended() {
   log "Spel slutade: $1"
+  rm -f "$STATE_DIR/game"
   stop_capture
   if [ "$XHU_AI_RESTART_AFTER_GAME" = "yes" ] && [ -f "$STATE_DIR/ai-was-on" ]; then
     /usr/bin/xhu-ai-start
@@ -130,7 +137,7 @@ game_ended() {
   rm -f "$STATE_DIR/ai-was-on"
 }
 
-trap 'stop_capture; exit 0' TERM INT
+trap 'stop_capture; rm -f "$STATE_DIR/game"; exit 0' TERM INT
 
 CURRENT=""
 CURRENT_NAME=""
