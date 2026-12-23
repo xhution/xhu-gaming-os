@@ -7,6 +7,8 @@ Under **Actions → Bygg xhu live-ISO** finns färdiga ISO-filer att ladda ner (
 Skriv ISO:n till ett USB-minne med t.ex. [Fedora Media Writer](https://fedoraproject.org/workstation/download) eller Ventoy,
 starta datorn från USB-minnet och välj **Installera xhu gaming OS**.
 
+> **Nvidia-versionen** använder Nvidias öppna drivrutin. Den krävs för RTX 50-serien och fungerar med GTX 16-serien, RTX 20-serien och nyare. Äldre kort (GTX 10-serien och tidigare) stöds inte av den.
+
 ## Snabb nedladdning (Cloudflare R2)
 
 GitHub skickar stora filer långsamt. När R2 är inställt laddar varje ISO-bygge upp ISO:n till Cloudflare,

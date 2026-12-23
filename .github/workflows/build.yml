@@ -21,7 +21,7 @@ jobs:
           - variant: ""
             base: ghcr.io/ublue-os/bazzite:stable
           - variant: "-nvidia"
-            base: ghcr.io/ublue-os/bazzite-nvidia:stable
+            base: ghcr.io/ublue-os/bazzite-nvidia-open:stable
     env:
       STORE: /mnt/containers
     steps:
