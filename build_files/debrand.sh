@@ -79,6 +79,44 @@ EOF
 fi
 [ -f /usr/libexec/bazzite-bling-fastfetch ] && printf '#!/bin/sh\necho "38;2;191;255;0"\n' > /usr/libexec/bazzite-bling-fastfetch
 
+echo "==> Bazzites egna appar tas bort"
+for f in /usr/share/applications/*.desktop; do
+  b="$(basename "$f")"
+  case "$b" in
+    bazzite-documentation.desktop|discourse.desktop|bbrew.desktop|yafti.desktop|*bazzite-portal*|\
+    *bazzite-updater*|*bazzite-buddy*|waydroid*.desktop|bazzite-announcement*|*ublue-discourse*)
+      echo "  tar bort: $b"; rm -f "$f" ;;
+  esac
+done
+rm -f /etc/xdg/autostart/*bazzite* /etc/skel/.config/autostart/*bazzite* 2>/dev/null || true
+for pkg in yafti bazzite-updater bazzite-portal; do
+  rpm -q "$pkg" >/dev/null 2>&1 && { rpm -e --nodeps --noscripts "$pkg" && echo "  avinstallerade $pkg"; } || true
+done
+
+echo "==> Om systemet (KDE Info Center / Välkomstcenter)"
+mkdir -p /etc/xdg
+cat > /etc/xdg/kcm-about-distrorc <<'EOF'
+[General]
+LogoPath=/usr/share/pixmaps/xhu-gaming-os.png
+Name=xhu gaming OS
+Website=https://github.com/xhution/xhu-gaming-os
+Variant=Gaming Edition
+EOF
+
+echo "==> Texter: Bazzite/Universal Blue → xhu gaming OS"
+# Menytexter (Name/Comment/GenericName/Keywords) i synliga program
+for f in /usr/share/applications/*.desktop /etc/xdg/autostart/*.desktop; do
+  [ -f "$f" ] && sed -i -E '/^(Name|GenericName|Comment|Keywords)(\[[^]]*\])?=/ { s/Bazzite/xhu gaming OS/g; s/Universal Blue/xhu gaming OS/g }' "$f"
+done
+# Lösenordsrutor (polkit) – bara text med stor bokstav, åtgärds-id:n (org.bazzite…) lämnas
+for f in /usr/share/polkit-1/actions/*.policy; do
+  [ -f "$f" ] && sed -i -E '/<(message|description)/ s/Bazzite/xhu gaming OS/g' "$f"
+done
+# ujust-listan: beskrivningar och grupper
+for f in /usr/share/ublue-os/just/*.just /usr/share/ublue-os/justfile; do
+  [ -f "$f" ] && sed -i -E '/^\s*(#|\[group)/ { s/Bazzite/xhu/g; s/bazzite/xhu/g; s/Universal Blue/xhu/g }' "$f"
+done
+
 echo "==> Autostart och menyposter"
 rm -f /etc/skel/.config/autostart/bazzite-portal.desktop \
       /etc/xdg/autostart/bazzite-announcement.desktop 2>/dev/null || true
@@ -107,9 +145,11 @@ data = base64.b64encode(open(logo, "rb").read()).decode()
 svg = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
        'width="256" height="256" viewBox="0 0 256 256">'
        f'<image width="256" height="256" xlink:href="data:image/png;base64,{data}"/></svg>')
-pats = ["*bazzite*", "distributor-logo*", "start-here*", "fedora-logo*", "org.fedoraproject.AnacondaInstaller*"]
+pats = ["*bazzite*", "distributor-logo*", "start-here*", "fedora-logo*", "fedora_logo*", "system-logo*",
+        "ublue-logo*", "universal-blue*", "org.fedoraproject.AnacondaInstaller*", "watermark.png"]
 done = 0
-for root in ("/usr/share/icons", "/usr/share/pixmaps"):
+for root in ("/usr/share/icons", "/usr/share/pixmaps", "/usr/share/ublue-os/bazzite",
+             "/usr/share/plymouth/themes/spinner", "/usr/share/plymouth/themes/bgrt"):
     for pat in pats:
         for f in glob.glob(f"{root}/**/{pat}", recursive=True):
             if os.path.islink(f) or not os.path.isfile(f):
@@ -137,5 +177,16 @@ gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
 
 echo "==> Kvar med 'Bazzite' i menynamn (ska vara tomt):"
 grep -liE '^Name=.*bazzite' /usr/share/applications/*.desktop 2>/dev/null | while read -r f; do grep -q '^NoDisplay=true' "$f" || echo "  $f"; done
+echo "==> GRANSKNING: synliga program i menyn"
+for f in /usr/share/applications/*.desktop; do
+  grep -q '^NoDisplay=true' "$f" && continue
+  grep -q '^Hidden=true' "$f" && continue
+  printf '  %-55s %s\n' "$(basename "$f")" "$(grep -m1 '^Name=' "$f" | cut -d= -f2-)"
+done
+echo "==> GRANSKNING: kvarvarande 'Bazzite' i användarsynliga filer"
+grep -rIl 'Bazzite' /usr/share/applications /etc/xdg /usr/share/plasma /usr/share/polkit-1/actions \
+  /usr/share/ublue-os/motd /etc/skel 2>/dev/null | head -40 | sed 's/^/  /'
+echo "==> GRANSKNING: bildfiler med bazzite i namnet"
+find /usr/share -iname '*bazzite*' \( -name '*.png' -o -name '*.svg' -o -name '*.jpg' \) 2>/dev/null | head -20 | sed 's/^/  /'
 echo "==> Avbrandning klar"
 exit 0
