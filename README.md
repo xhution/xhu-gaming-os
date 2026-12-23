@@ -70,6 +70,35 @@ Du får då Ollama + en färdig AI-chatt (**xhu AI**, http://localhost:3000), an
 - **Starta AI / Stäng av AI** finns som knappar på skrivbordet (`ujust xhu-ai-start`, `ujust xhu-ai-stop`).
 - Logg: `ujust xhu-gamewatch-log`
 
+## xhu Coach (CS2)
+
+Efter varje CS2-match analyserar xhu Coach din statistik runda för runda och ger dig tre konkreta saker att jobba på till nästa match. Du får en notis när analysen är klar. Öppna **xhu Coach** i menyn för att se rapporten.
+
+- K/D, ADR och headshot-procent jämförs med ditt snitt.
+- En rundgraf visar vunna och förlorade rundor och dina kills.
+- CT- och T-sidan visas var för sig.
+- Tipsen bygger på bland annat tidiga dödsfall, rundor utan skada, dödsfall när du var bländad och fullköp.
+- Har du lokal AI installerad kan du trycka **Fråga AI-coachen** för egna tips från AI:n.
+
+Starta om CS2 en gång efter installationen, så börjar spelet skicka sin statistik.
+
+## PT-läge
+
+PT-läge påminner dig om paus, vatten och rörlighet medan du spelar. I CS2 väntar påminnelsen alltid tills rundan är slut.
+
+- **Paus:** var 60:e minut, med ett rörlighetspass på 3,5 minuter och timer (nacke, axlar, bröst, handleder, höftböjare och ögon). Det finns också en snabbpaus på 1 minut.
+- **Vatten:** var 45:e minut.
+- **Efter spelet:** speltid för passet och för dagen, plus ett erbjudande om ett avslutande pass.
+
+Slå på eller av i **xhu Portal → Spelläge** eller med `xhu-toggle pt on|off`. Intervallen ändras i `~/.config/xhu/features.conf` (`XHU_PT_BREAK=60`, `XHU_PT_WATER=45`).
+
+## Montage
+
+Montaget börjar med en animerad xhu-intro (spelets namn och datum). Varje klipp får en etikett (ACE, 4K, 3K, 2K), och montaget slutar med en xhu-outro.
+
+- **Musik:** lägg egen musik i `Musik/xhu-montage`, så väljs en låt slumpvis och mixas under spelljudet.
+- **Montage_9x16.mp4:** en stående version på högst cirka 55 sekunder med suddig bakgrund, färdig för TikTok, Instagram och Shorts.
+
 ## Autoklipp
 
 När du spelar in klipper xhu gaming OS ut höjdpunkterna automatiskt när spelet är slut.

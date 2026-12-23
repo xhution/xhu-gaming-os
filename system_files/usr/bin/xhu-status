@@ -132,6 +132,16 @@ def collect():
     elif conf.get("XHU_CAPTURE_MODE") == "record" and conf.get("XHU_AUTOCLIP", "yes") == "yes":
         rows.append(("Autoklipp", "on", "På – klipper frags och höjdpunkter efter spelet"))
 
+    pt_today = os.path.join(HOME, ".local/share/xhu/pt", time.strftime("%Y-%m-%d") + ".json")
+    try:
+        played = json.load(open(pt_today)).get("played", 0)
+    except (OSError, ValueError):
+        played = 0
+    h, m = divmod(int(played) // 60, 60)
+    pt_on = "XHU_PT=no" not in read(os.path.join(HOME, ".config/xhu/features.conf")).replace("'", "")
+    rows.append(("PT-läge", "on" if pt_on else "off",
+                 (f"På – speltid idag {h} h {m} min" if h else f"På – speltid idag {m} min") if pt_on else "Av"))
+
     if not ai_installed:
         rows.append(("Lokal AI", "none", "Inte installerad"))
     else:

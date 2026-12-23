@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""xhu PT-läge – pauser, vatten och rörlighet medan du spelar.
+
+  xhu-pt daemon        bakgrundstjänsten (xhu-pt.service)
+  xhu-pt ovning [snabb] öppnar ett övningspass med timer
+  xhu-pt status        speltid idag och nästa påminnelse
+
+Påminnelserna kommer bara när du spelar, och i CS2 väntar de tills rundan är slut.
+Inställningar: ~/.config/xhu/features.conf (XHU_PT, XHU_PT_BREAK, XHU_PT_WATER).
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xhu-gamewatch")
+FEATURES = os.path.join(HOME, ".config/xhu/features.conf")
+DATA = os.path.join(HOME, ".local/share/xhu/pt")
+LIME = "#BFFF00"
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+
+# Övningar: (namn, instruktion, sekunder). Lugnt tempo, inget ska göra ont.
+PASS = {
+    "gamer": ("Gamer-rörlighet · 3,5 min", [
+        ("Res dig upp", "Ställ dig upp, skaka loss axlarna och ta tre djupa andetag.", 20),
+        ("Nackrotation", "Vrid långsamt huvudet åt höger, sedan åt vänster. Håll hakan i samma höjd.", 30),
+        ("Axelrullningar", "Rulla axlarna bakåt i stora, långsamma cirklar.", 30),
+        ("Bröstöppnare", "Fläta ihop händerna bakom ryggen, sträck armarna och lyft bröstet lätt.", 30),
+        ("Handleder – höger", "Sträck fram höger arm med handflatan uppåt och dra försiktigt fingrarna mot dig.", 20),
+        ("Handleder – vänster", "Samma sak med vänster arm.", 20),
+        ("Höftböjare – höger", "Ta ett långt steg bakåt med höger ben, sänk dig lätt och skjut fram höften.", 30),
+        ("Höftböjare – vänster", "Byt ben och gör samma sak på vänster sida.", 30),
+        ("Ögonpaus 20-20-20", "Titta på något minst 6 meter bort och blinka några gånger.", 20),
+    ]),
+    "snabb": ("Snabbpaus · 1 min", [
+        ("Res dig upp", "Ställ dig upp och ta tre djupa andetag.", 15),
+        ("Axelrullningar", "Rulla axlarna bakåt i stora cirklar.", 15),
+        ("Handleder", "Knyt och öppna händerna, rulla sedan handlederna åt båda hållen.", 15),
+        ("Ögonpaus", "Titta på något långt bort och blinka.", 15),
+    ]),
+}
+
+
+def feature(key, default):
+    try:
+        for line in open(FEATURES, encoding="utf-8"):
+            if line.startswith(key + "="):
+                v = shlex.split(line.split("=", 1)[1])
+                return v[0] if v else default
+    except (OSError, ValueError):
+        pass
+    return default
+
+
+def today_file():
+    return os.path.join(DATA, time.strftime("%Y-%m-%d") + ".json")
+
+
+def load_today():
+    try:
+        return json.load(open(today_file(), encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"played": 0, "breaks": 0, "reminders": 0}
+
+
+def save_today(d):
+    os.makedirs(DATA, exist_ok=True)
+    json.dump(d, open(today_file(), "w", encoding="utf-8"))
+
+
+def fmt(secs):
+    h, m = divmod(int(secs) // 60, 60)
+    return f"{h} h {m} min" if h else f"{m} min"
+
+
+def playing():
+    return os.path.exists(os.path.join(RUN, "game"))
+
+
+def mid_round():
+    """Sant medan en CS2-runda pågår (då väntar påminnelsen)."""
+    p = os.path.join(RUN, "cs2-phase")
+    try:
+        if time.time() - os.path.getmtime(p) > 30:
+            return False
+        return "live" in open(p).read().split()[-1:]
+    except OSError:
+        return False
+
+
+def notify(title, body, actions=(), critical=False, timeout_ms=15000):
+    cmd = ["notify-send", "-a", "xhu PT-läge", "-i", "xhu-pt", "-t", str(timeout_ms)]
+    if critical:
+        cmd += ["-u", "critical"]
+    for key, text in actions:
+        cmd += ["-A", f"{key}={text}"]
+    cmd += [title, body]
+    try:
+        if actions:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=300).stdout.strip()
+        subprocess.run(cmd, capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def chime():
+    for snd in ("/usr/share/sounds/freedesktop/stereo/bell.oga", "/usr/share/sounds/freedesktop/stereo/message.oga"):
+        if os.path.exists(snd):
+            subprocess.Popen(["pw-play", "--volume", "0.4", snd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+
+
+def ask_break(minutes, today):
+    chime()
+    act = notify(f"Dags för en paus – {minutes} min spel",
+                 "Res dig och gör 3 minuter rörlighet. Kroppen och siktet tackar dig.",
+                 actions=(("ovning", "Starta övning"), ("snabb", "Snabbpaus 1 min"), ("later", "Om 10 min")),
+                 critical=True)
+    if act in ("ovning", "snabb"):
+        subprocess.Popen([sys.argv[0], "ovning"] + (["snabb"] if act == "snabb" else []), start_new_session=True)
+        today["breaks"] += 1
+        save_today(today)
+        return 0
+    if act == "later":
+        return 10 * 60
+    return 15 * 60   # stängd/ignorerad: påminn igen om en kvart
+
+
+def daemon():
+    session = 0.0          # sammanhängande speltid
+    since_break = 0.0
+    since_water = 0.0
+    idle = 0.0
+    snooze_until = 0.0
+    pending = []           # påminnelser som väntar på att rundan ska ta slut
+    last = time.time()
+    was_playing = False
+    while True:
+        time.sleep(20)
+        now = time.time()
+        dt = min(now - last, 60)
+        last = now
+        if feature("XHU_PT", "yes") != "yes":
+            pending.clear()
+            continue
+        today = load_today()
+        if playing():
+            was_playing = True
+            idle = 0
+            session += dt
+            since_break += dt
+            since_water += dt
+            today["played"] = today.get("played", 0) + dt
+            save_today(today)
+            brk = int(feature("XHU_PT_BREAK", "60")) * 60
+            wat = int(feature("XHU_PT_WATER", "45")) * 60
+            if since_break >= brk and "break" not in pending and now >= snooze_until:
+                pending.append("break")
+            if wat > 0 and since_water >= wat and "water" not in pending:
+                pending.append("water")
+            if pending and not mid_round():
+                kind = pending.pop(0)
+                if kind == "water":
+                    notify("💧 Drick ett glas vatten", "Vätska håller fokus och reaktionstid uppe.", timeout_ms=8000)
+                    since_water = 0
+                else:
+                    later = ask_break(int(since_break // 60), today)
+                    if later:
+                        snooze_until = time.time() + later
+                    else:
+                        since_break = 0
+                today["reminders"] = today.get("reminders", 0) + 1
+                save_today(today)
+        else:
+            idle += dt
+            if was_playing and idle >= 60:
+                was_playing = False
+                if session >= 20 * 60:
+                    act = notify(f"Bra spelat – {fmt(session)}",
+                                 f"Speltid idag: {fmt(today.get('played', 0))}. Avsluta med 3 minuter rörlighet?",
+                                 actions=(("ovning", "Starta övning"),))
+                    if act == "ovning":
+                        subprocess.Popen([sys.argv[0], "ovning"], start_new_session=True)
+                        today["breaks"] += 1
+                        save_today(today)
+            if idle >= 10 * 60:          # tio minuters paus räknas som vila
+                session = since_break = since_water = 0
+                pending.clear()
+
+
+def status():
+    t = load_today()
+    print(f"Speltid idag: {fmt(t.get('played', 0))} · pauser tagna: {t.get('breaks', 0)}")
+    print(f"PT-läge: {'på' if feature('XHU_PT', 'yes') == 'yes' else 'av'} · paus var "
+          f"{feature('XHU_PT_BREAK', '60')} min · vatten var {feature('XHU_PT_WATER', '45')} min")
+
+
+def ovning(kind="gamer"):
+    from PyQt6.QtCore import QRectF, Qt, QTimer
+    from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+    from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+    title, steps = PASS.get(kind, PASS["gamer"])
+
+    class Ring(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.frac, self.text = 0.0, ""
+            self.setFixedSize(220, 220)
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            r = QRectF(14, 14, 192, 192)
+            p.setPen(QPen(QColor("#222"), 14))
+            p.drawEllipse(r)
+            pen = QPen(QColor(LIME), 14)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawArc(r, 90 * 16, int(-self.frac * 360 * 16))
+            p.setPen(QColor("#ffffff"))
+            p.setFont(QFont("Inter", 44, QFont.Weight.Bold))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text)
+            p.end()
+
+    class Win(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("xhu PT-läge")
+            self.setFixedSize(620, 600)
+            self.setStyleSheet(f"""
+                QWidget {{ background:#0b0b0b; color:#ececec; font-family: Inter, 'Noto Sans', sans-serif; }}
+                QLabel {{ background: transparent; }}
+                QPushButton {{ background:#1c1c1c; border:1px solid #333; border-radius:10px; padding:10px 18px; font-size:14px; }}
+                QPushButton:hover {{ border-color:{LIME}; }}
+                QPushButton#primary {{ background:{LIME}; color:#0a0a0a; border:none; font-weight:700; }}""")
+            v = QVBoxLayout(self)
+            v.setContentsMargins(28, 22, 28, 22)
+            head = QHBoxLayout()
+            logo = QLabel()
+            pm = QPixmap(LOGO)
+            if not pm.isNull():
+                logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            head.addWidget(logo)
+            t = QLabel("XHU PT-LÄGE")
+            t.setStyleSheet("font-size:16px; font-weight:800; letter-spacing:1px;")
+            head.addWidget(t)
+            head.addStretch(1)
+            self.count = QLabel()
+            self.count.setStyleSheet("color:#8a8a8a;")
+            head.addWidget(self.count)
+            v.addLayout(head)
+            sub = QLabel(title)
+            sub.setStyleSheet(f"color:{LIME}; font-size:13px; margin-top:4px;")
+            v.addWidget(sub)
+            v.addStretch(1)
+            self.ring = Ring()
+            v.addWidget(self.ring, 0, Qt.AlignmentFlag.AlignHCenter)
+            self.name = QLabel()
+            self.name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.name.setStyleSheet("font-size:26px; font-weight:800; margin-top:12px;")
+            v.addWidget(self.name)
+            self.desc = QLabel()
+            self.desc.setWordWrap(True)
+            self.desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.desc.setStyleSheet("color:#c8c8c8; font-size:15px;")
+            v.addWidget(self.desc)
+            self.next = QLabel()
+            self.next.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.next.setStyleSheet("color:#7a7a7a; font-size:12px; margin-top:6px;")
+            v.addWidget(self.next)
+            v.addStretch(1)
+            note = QLabel("Gör rörelserna lugnt. Sluta om något gör ont.")
+            note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            note.setStyleSheet("color:#6a6a6a; font-size:11px;")
+            v.addWidget(note)
+            row = QHBoxLayout()
+            self.pause_btn = QPushButton("Pausa")
+            self.pause_btn.clicked.connect(self.toggle)
+            skip = QPushButton("Hoppa över")
+            skip.clicked.connect(self.skip)
+            close = QPushButton("Klar")
+            close.setObjectName("primary")
+            close.clicked.connect(self.close)
+            row.addWidget(self.pause_btn)
+            row.addWidget(skip)
+            row.addStretch(1)
+            row.addWidget(close)
+            v.addLayout(row)
+            self.i, self.left, self.running = 0, steps[0][2], True
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.tick)
+            self.timer.start(1000)
+            self.show_step()
+
+        def show_step(self):
+            name, desc, secs = steps[self.i]
+            self.name.setText(name)
+            self.desc.setText(desc)
+            self.count.setText(f"{self.i + 1} / {len(steps)}")
+            self.next.setText(f"Nästa: {steps[self.i + 1][0]}" if self.i + 1 < len(steps) else "Sista övningen")
+            self.update_ring()
+
+        def update_ring(self):
+            secs = steps[self.i][2]
+            self.ring.frac = 1 - self.left / secs
+            self.ring.text = str(self.left)
+            self.ring.update()
+
+        def tick(self):
+            if not self.running:
+                return
+            self.left -= 1
+            if self.left <= 0:
+                self.skip()
+                return
+            self.update_ring()
+
+        def skip(self):
+            if self.i + 1 >= len(steps):
+                self.timer.stop()
+                self.name.setText("Bra jobbat! 💪")
+                self.desc.setText("Drick lite vatten innan du kör vidare.")
+                self.next.setText("")
+                self.ring.frac, self.ring.text = 1.0, "✓"
+                self.ring.update()
+                return
+            self.i += 1
+            self.left = steps[self.i][2]
+            self.show_step()
+
+        def toggle(self):
+            self.running = not self.running
+            self.pause_btn.setText("Fortsätt" if not self.running else "Pausa")
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    w = Win()
+    w.show()
+    return app, w
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] == "daemon":
+        daemon()
+    elif a and a[0] == "status":
+        status()
+    else:
+        kind = a[1] if len(a) > 1 else "gamer"
+        app, w = ovning(kind)
+        sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

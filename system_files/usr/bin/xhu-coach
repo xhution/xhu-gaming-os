@@ -1,0 +1,595 @@
+#!/usr/bin/env python3
+"""xhu Coach – matchanalys för CS2.
+
+  xhu-coach                       öppnar xhu Coach (senaste matchen)
+  xhu-coach analyze FIL [--notify] analyserar en match (körs automatiskt efter matchen)
+  xhu-coach open RAPPORT           öppnar en viss rapport
+
+Statistiken per runda samlas av xhu-clipd via CS2:s Game State Integration.
+Tipsen byggs på regler, och den lokala AI:n (Ollama) kan ge egna tips ovanpå.
+"""
+import glob
+import json
+import os
+import shlex
+import statistics
+import subprocess
+import sys
+import time
+import urllib.request
+
+HOME = os.path.expanduser("~")
+BASE = os.path.join(HOME, ".local/share/xhu/coach")
+MATCHES = os.path.join(BASE, "matches")
+REPORTS = os.path.join(BASE, "reports")
+FEATURES = os.path.join(HOME, ".config/xhu/features.conf")
+OLLAMA = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+LIME = "#BFFF00"
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+MAPS = {"de_mirage": "Mirage", "de_inferno": "Inferno", "de_dust2": "Dust II", "de_nuke": "Nuke",
+        "de_ancient": "Ancient", "de_anubis": "Anubis", "de_vertigo": "Vertigo", "de_overpass": "Overpass",
+        "de_train": "Train", "cs_office": "Office", "cs_italy": "Italy"}
+
+
+def map_name(m):
+    return MAPS.get(m or "", (m or "okänd").replace("de_", "").replace("cs_", "").title())
+
+
+def feature(key, default="yes"):
+    try:
+        for line in open(FEATURES, encoding="utf-8"):
+            if line.startswith(key + "="):
+                v = shlex.split(line.split("=", 1)[1])
+                return v[0] if v else default
+    except (OSError, ValueError):
+        pass
+    return default
+
+
+# ------------------------------------------------------------------ analys
+
+def load_match(path):
+    head, rounds, end = {}, [], {}
+    for line in open(path, encoding="utf-8"):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r.get("type") == "match":
+            head = r
+        elif r.get("type") == "round":
+            rounds.append(r)
+        elif r.get("type") == "end":
+            end = r
+    # samma runda kan ha skrivits två gånger om spelet hackade – behåll den sista
+    by_num = {}
+    for r in rounds:
+        by_num[r.get("round")] = r
+    return head, [by_num[k] for k in sorted(by_num, key=lambda x: x or 0)], end
+
+
+def pct(a, b):
+    return round(100 * a / b) if b else 0
+
+
+def side_stats(rounds):
+    n = len(rounds)
+    kills = sum(r.get("kills", 0) for r in rounds)
+    deaths = sum(1 for r in rounds if r.get("died"))
+    dmg = sum(r.get("dmg", 0) for r in rounds)
+    return {"rounds": n, "kills": kills, "deaths": deaths,
+            "kd": round(kills / deaths, 2) if deaths else float(kills),
+            "adr": round(dmg / n) if n else 0, "won": sum(1 for r in rounds if r.get("won"))}
+
+
+def analyze(path):
+    head, rounds, end = load_match(path)
+    if not rounds:
+        return None
+    n = len(rounds)
+    kills = sum(r.get("kills", 0) for r in rounds)
+    hs = sum(r.get("hs", 0) for r in rounds)
+    deaths = sum(1 for r in rounds if r.get("died"))
+    if end.get("deaths") is not None:
+        deaths = max(deaths, end["deaths"])
+        kills = max(kills, end.get("kills") or 0)
+    dmg = sum(r.get("dmg", 0) for r in rounds)
+    early = [r for r in rounds if r.get("died") and r.get("died_at") is not None and r["died_at"] <= 20]
+    zero = [r for r in rounds if r.get("dmg", 0) == 0]
+    flashed = [r for r in rounds if r.get("died") and (r.get("flashed_max") or 0) >= 150]
+    multi = [r for r in rounds if r.get("kills", 0) >= 3]
+    eco = [r for r in rounds if 0 < (r.get("equip") or 0) < 2000]
+    full = [r for r in rounds if (r.get("equip") or 0) >= 3900]
+    ct = side_stats([r for r in rounds if r.get("team") == "CT"])
+    t = side_stats([r for r in rounds if r.get("team") == "T"])
+    team = end.get("team") or (rounds[-1].get("team"))
+    our = end.get("ct") if team == "CT" else end.get("tt")
+    their = end.get("tt") if team == "CT" else end.get("ct")
+    if our is None:
+        our = sum(1 for r in rounds if r.get("won"))
+        their = n - our
+    rep = {
+        "file": os.path.basename(path), "map": head.get("map"), "mode": head.get("mode", ""),
+        "date": time.strftime("%Y-%m-%d %H:%M", time.localtime(head.get("t", os.path.getmtime(path)))),
+        "score": [our, their], "result": "Vinst" if our > their else ("Oavgjort" if our == their else "Förlust"),
+        "rounds": n, "kills": kills, "deaths": deaths, "assists": end.get("assists"), "mvps": end.get("mvps"),
+        "kd": round(kills / deaths, 2) if deaths else float(kills), "adr": round(dmg / n),
+        "hs_pct": pct(hs, kills), "early_deaths": len(early), "zero_dmg": len(zero),
+        "flashed_deaths": len(flashed), "multikills": len(multi), "ct": ct, "t": t,
+        "eco_adr": round(sum(r.get("dmg", 0) for r in eco) / len(eco)) if eco else None,
+        "full_adr": round(sum(r.get("dmg", 0) for r in full) / len(full)) if full else None,
+        "timeline": [{"won": bool(r.get("won")), "kills": r.get("kills", 0), "died": bool(r.get("died")),
+                      "team": r.get("team")} for r in rounds],
+    }
+    rep["history"] = history_avg(exclude=rep["file"])
+    rep["strength"], rep["tips"] = rule_tips(rep)
+    rep["ai_tips"] = []
+    return rep
+
+
+def history_avg(exclude=None, last=10):
+    reps = []
+    for p in sorted(glob.glob(os.path.join(REPORTS, "*.json")))[-(last + 1):]:
+        try:
+            r = json.load(open(p, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if r.get("file") != exclude:
+            reps.append(r)
+    reps = reps[-last:]
+    if not reps:
+        return None
+    return {k: round(statistics.mean(r[k] for r in reps), 2) for k in ("kd", "adr", "hs_pct")} | {"matches": len(reps)}
+
+
+def rule_tips(r):
+    """Hittar de tre största förbättringsområdena och en styrka."""
+    n = r["rounds"] or 1
+    found = []   # (vikt, rubrik, tips)
+    if r["early_deaths"] / n >= 0.25:
+        found.append((r["early_deaths"] / n * 3, "Du dör tidigt",
+                      f"Du dog inom 20 sekunder i {r['early_deaths']} av {n} rundor. Peeka inte först utan info: "
+                      "vänta på lagkamratens flash, spela en vinkel bakom entry-spelaren eller låt dem komma till dig."))
+    if r["kills"] >= 5 and r["hs_pct"] < 35:
+        found.append(((35 - r["hs_pct"]) / 10, "Siktet i huvudhöjd",
+                      f"Bara {r['hs_pct']} % headshots. Håll siktet där huvudet dyker upp när du går, inte i golvet. "
+                      "Kör 10 minuter Deathmatch där du bara siktar på huvudet innan nästa match."))
+    if r["adr"] < 70:
+        found.append(((70 - r["adr"]) / 15, "Gör mer skada per runda",
+                      f"ADR {r['adr']} – målet är 80+. Kasta HE och molotov mot vanliga positioner i början av "
+                      "rundan och ta duellerna nära en lagkamrat så att du blir tradad."))
+    if r["zero_dmg"] / n >= 0.3:
+        found.append((r["zero_dmg"] / n * 2.5, "Rundor utan påverkan",
+                      f"{r['zero_dmg']} rundor utan en enda skadepoäng. Gå dit striden är: rotera tidigare, "
+                      "eller använd granater från säkert avstånd när du inte har kontakt."))
+    if r["flashed_deaths"] >= 3:
+        found.append((r["flashed_deaths"] / 2, "Blind när du dör",
+                      f"Du var bländad när du dog {r['flashed_deaths']} gånger. Vänd bort när du hör flashen "
+                      "landa och backa ut ur siktlinjen i stället för att stå kvar och hålla vinkeln."))
+    ct, t = r["ct"], r["t"]
+    if ct["rounds"] >= 4 and t["rounds"] >= 4 and abs(ct["adr"] - t["adr"]) >= 25:
+        weak, strong = ("T", "CT") if t["adr"] < ct["adr"] else ("CT", "T")
+        wa = t["adr"] if weak == "T" else ct["adr"]
+        sa = ct["adr"] if weak == "T" else t["adr"]
+        found.append((abs(ct["adr"] - t["adr"]) / 20, f"Svagare {weak}-sida",
+                      f"ADR {wa} som {weak} mot {sa} som {strong}. " +
+                      ("Som T: följ med i exekveringen och använd lagets utility i stället för att lurka ensam."
+                       if weak == "T" else
+                       "Som CT: spela en fast position, spara utility till retake och be om hjälp tidigt.")))
+    if r["eco_adr"] is not None and r["full_adr"] is not None and r["full_adr"] < 60:
+        found.append((1.2, "Utnyttja fullköpen",
+                      f"I rundor med fullt köp gjorde du bara {r['full_adr']} ADR. Köp utility (flash + smoke) "
+                      "innan extra vapenuppgraderingar, och använd dem innan du peekar."))
+    hist = r.get("history")
+    if hist and r["kd"] < hist["kd"] * 0.75 and r["kd"] < 1:
+        found.append((1.0, "Under din vanliga nivå",
+                      f"K/D {r['kd']} mot ditt snitt {hist['kd']}. Spela tryggare nästa match: färre solopeeks, "
+                      "fler trades, och ta en kort paus innan du köar igen."))
+    found.sort(key=lambda x: -x[0])
+    tips = [{"title": t_, "text": x} for _, t_, x in found[:3]]
+    if not tips:
+        tips = [{"title": "Fortsätt så", "text": "Inga tydliga svagheter den här matchen. Jobba vidare med "
+                 "kommunikation och utility så att laget får ut ännu mer av dina rundor."}]
+    # styrka
+    if r["multikills"] >= 2:
+        strength = f"{r['multikills']} rundor med tre kills eller fler – du vinner dueller när du väl tar dem."
+    elif r["hs_pct"] >= 50 and r["kills"] >= 8:
+        strength = f"{r['hs_pct']} % headshots – siktet är din styrka."
+    elif r["adr"] >= 85:
+        strength = f"ADR {r['adr']} – du gör stor skada varje runda."
+    elif r["kd"] >= 1.2:
+        strength = f"K/D {r['kd']} – du överlever och vinner dina dueller."
+    else:
+        strength = "Du spelade hela matchen – varje match ger data att bli bättre av."
+    return strength, tips
+
+
+# ------------------------------------------------------------------ lokal AI
+
+def ollama_models():
+    try:
+        with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=3) as r:
+            data = json.loads(r.read())
+        return [m["name"] for m in data.get("models", [])]
+    except Exception:
+        return []
+
+
+def pick_model(models):
+    prefer = ["qwen3:8b", "llama3.2:3b", "gemma3:12b", "gpt-oss:20b", "qwen3:30b"]
+    for p in prefer:
+        if p in models:
+            return p
+    return models[0] if models else None
+
+
+def ai_tips(rep, timeout=180):
+    models = ollama_models()
+    model = pick_model(models)
+    if not model:
+        return None, "Lokal AI är inte igång eller saknar modeller."
+    summary = {k: rep[k] for k in ("map", "result", "score", "rounds", "kills", "deaths", "kd", "adr", "hs_pct",
+                                   "early_deaths", "zero_dmg", "flashed_deaths", "multikills", "ct", "t",
+                                   "eco_adr", "full_adr", "history")}
+    prompt = ("Du är en erfaren CS2-coach. Här är statistik från spelarens senaste match (JSON):\n"
+              f"{json.dumps(summary, ensure_ascii=False)}\n\n"
+              "Ge exakt tre korta, konkreta tips på svenska som spelaren kan använda redan nästa match. "
+              "Utgå från siffrorna och nämn dem. Svara bara som JSON: "
+              '[{"title": "kort rubrik", "text": "en till två meningar"}, …]')
+    body = json.dumps({"model": model, "prompt": prompt, "stream": False, "format": "json",
+                       "options": {"temperature": 0.4}}).encode()
+    try:
+        req = urllib.request.Request(OLLAMA + "/api/generate", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            text = json.loads(r.read()).get("response", "")
+        data = json.loads(text)
+        if isinstance(data, dict):
+            data = data.get("tips") or data.get("råd") or next((v for v in data.values() if isinstance(v, list)), [])
+        tips = [{"title": str(t.get("title", "Tips"))[:60], "text": str(t.get("text", ""))[:400]}
+                for t in data if isinstance(t, dict) and t.get("text")][:3]
+        return (tips or None), (None if tips else "AI:n svarade inte i rätt format.")
+    except Exception as e:
+        return None, f"AI:n svarade inte: {e}"
+
+
+def save_report(rep):
+    os.makedirs(REPORTS, exist_ok=True)
+    path = os.path.join(REPORTS, os.path.splitext(rep["file"])[0] + ".json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(rep, fh, ensure_ascii=False, indent=1)
+    return path
+
+
+def cmd_analyze(path, notify=False):
+    rep = analyze(path)
+    if not rep:
+        print("Inga rundor att analysera.")
+        return 1
+    if feature("XHU_COACH_AI") == "yes" and ollama_models():
+        tips, _ = ai_tips(rep)
+        if tips:
+            rep["ai_tips"] = tips
+    out = save_report(rep)
+    print(out)
+    if notify:
+        title = f"xhu Coach: {map_name(rep['map'])} {rep['score'][0]}–{rep['score'][1]}"
+        body = f"K/D {rep['kd']} · ADR {rep['adr']} · HS {rep['hs_pct']} %\nTips: {rep['tips'][0]['title']}"
+        try:
+            act = subprocess.run(["notify-send", "-a", "xhu gaming OS", "-i", "xhu-coach",
+                                  "-A", "open=Visa rapporten", title, body],
+                                 capture_output=True, text=True, timeout=600).stdout.strip()
+            if act == "open":
+                subprocess.Popen([sys.argv[0], "open", out], start_new_session=True)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return 0
+
+
+# ------------------------------------------------------------------ fönster
+
+def gui(open_path=None):
+    from PyQt6.QtCore import QPointF, QRectF, Qt, QThread, pyqtSignal
+    from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPen, QPixmap
+    from PyQt6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
+                                 QListWidgetItem, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+
+    STYLE = f"""
+    QWidget {{ background: #0b0b0b; color: #ececec; font-family: Inter, 'Noto Sans', sans-serif; font-size: 14px; }}
+    QLabel {{ background: transparent; }}
+    QPushButton:disabled {{ background: #1a1a1a; color: #5a5a5a; border: 1px solid #262626; }}
+    QListWidget {{ background: #111; border: 1px solid #222; border-radius: 12px; padding: 6px; outline: 0; }}
+    QListWidget::item {{ padding: 10px 10px; border-radius: 8px; color: #cfcfcf; }}
+    QListWidget::item:selected {{ background: #1b2400; color: {LIME}; }}
+    QFrame#tile {{ background: #141414; border: 1px solid #262626; border-radius: 14px; }}
+    QFrame#tip {{ background: #121212; border: 1px solid #262626; border-left: 3px solid {LIME}; border-radius: 10px; }}
+    QFrame#ai {{ background: #121212; border: 1px solid #262626; border-left: 3px solid #C878FF; border-radius: 10px; }}
+    QPushButton {{ background: #1c1c1c; border: 1px solid #333; border-radius: 10px; padding: 9px 16px; }}
+    QPushButton:hover {{ border-color: {LIME}; }}
+    QPushButton#primary {{ background: {LIME}; color: #0a0a0a; border: none; font-weight: 700; }}
+    QPushButton#primary:disabled {{ background: #2a2a2a; color: #6a6a6a; }}
+    QScrollArea {{ border: none; }}
+    """
+
+    def lbl(text, style="", wrap=False):
+        w = QLabel(text)
+        if style:
+            w.setStyleSheet(style)
+        w.setWordWrap(wrap)
+        w.setTextFormat(Qt.TextFormat.RichText)
+        return w
+
+    class Timeline(QWidget):
+        def __init__(self, rounds):
+            super().__init__()
+            self.rounds = rounds
+            self.setFixedHeight(46)
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            n = max(1, len(self.rounds))
+            w = (self.width() - 2) / n
+            for i, r in enumerate(self.rounds):
+                x = 1 + i * w
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(LIME if r["won"] else "#3a1414"))
+                p.drawRoundedRect(QRectF(x + 1, 22, max(2, w - 2), 18), 3, 3)
+                if r["kills"]:
+                    p.setPen(QColor("#ffffff"))
+                    p.setFont(QFont("Inter", 8, QFont.Weight.Bold))
+                    p.drawText(QRectF(x, 2, w, 14), Qt.AlignmentFlag.AlignCenter, str(r["kills"]))
+                    p.setPen(Qt.PenStyle.NoPen)
+            p.end()
+
+    class Spark(QWidget):
+        def __init__(self, values, label):
+            super().__init__()
+            self.values, self.label = values, label
+            self.setFixedHeight(70)
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(QColor("#8a8a8a"))
+            p.setFont(QFont("Inter", 9))
+            p.drawText(QRectF(0, 0, self.width(), 14), Qt.AlignmentFlag.AlignLeft, self.label)
+            v = self.values
+            if len(v) < 2:
+                p.drawText(QRectF(0, 20, self.width(), 40), Qt.AlignmentFlag.AlignLeft,
+                           "Spela fler matcher för att se utvecklingen")
+                return
+            lo, hi = min(v), max(v)
+            span = (hi - lo) or 1
+            pts = [QPointF(6 + i * (self.width() - 12) / (len(v) - 1), 64 - (x - lo) / span * 42) for i, x in enumerate(v)]
+            path = QPainterPath(pts[0])
+            for pt in pts[1:]:
+                path.lineTo(pt)
+            p.setPen(QPen(QColor(LIME), 2.2))
+            p.drawPath(path)
+            p.setBrush(QColor(LIME))
+            p.drawEllipse(pts[-1], 3.5, 3.5)
+            p.end()
+
+    class AIWorker(QThread):
+        done = pyqtSignal(object, object)
+
+        def __init__(self, rep):
+            super().__init__()
+            self.rep = rep
+
+        def run(self):
+            started = False
+            if not ollama_models() and os.path.exists(os.path.join(HOME, ".config/containers/systemd/ollama.container")):
+                subprocess.run(["systemctl", "--user", "start", "ollama.service"], capture_output=True)
+                started = True
+                for _ in range(60):
+                    if ollama_models():
+                        break
+                    time.sleep(1)
+            tips, err = ai_tips(self.rep)
+            self.done.emit(tips, err)
+
+    class Coach(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("xhu Coach")
+            self.resize(1060, 720)
+            outer = QHBoxLayout(self)
+            outer.setContentsMargins(20, 18, 20, 18)
+            outer.setSpacing(16)
+            left = QVBoxLayout()
+            head = QHBoxLayout()
+            logo = QLabel()
+            pm = QPixmap(LOGO)
+            if not pm.isNull():
+                logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            head.addWidget(logo)
+            head.addWidget(lbl("XHU COACH", "font-size:16px; font-weight:800; letter-spacing:1px;"))
+            head.addStretch(1)
+            left.addLayout(head)
+            left.addWidget(lbl("Matcher", "color:#8a8a8a; font-size:12px; margin-top:8px;"))
+            self.list = QListWidget()
+            self.list.setFixedWidth(250)
+            self.list.currentItemChanged.connect(lambda cur, _: cur and self.show_report(cur.data(Qt.ItemDataRole.UserRole)))
+            left.addWidget(self.list, 1)
+            outer.addLayout(left)
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            self.body = QWidget()
+            self.bl = QVBoxLayout(self.body)
+            self.bl.setSpacing(14)
+            area.setWidget(self.body)
+            outer.addWidget(area, 1)
+            self.reports = []
+            self.load(open_path)
+
+        def load(self, select=None):
+            self.reports = []
+            for p in sorted(glob.glob(os.path.join(REPORTS, "*.json")), reverse=True):
+                try:
+                    r = json.load(open(p, encoding="utf-8"))
+                    r["_path"] = p
+                    self.reports.append(r)
+                except (OSError, ValueError):
+                    pass
+            self.list.clear()
+            sel = 0
+            for i, r in enumerate(self.reports):
+                color = LIME if r["result"] == "Vinst" else ("#ff6b6b" if r["result"] == "Förlust" else "#cccccc")
+                it = QListWidgetItem(f"{map_name(r['map'])}  {r['score'][0]}–{r['score'][1]}\n{r['date']}")
+                it.setForeground(QColor(color))
+                it.setData(Qt.ItemDataRole.UserRole, r)
+                self.list.addItem(it)
+                if select and os.path.abspath(r["_path"]) == os.path.abspath(select):
+                    sel = i
+            if self.reports:
+                self.list.setCurrentRow(sel)
+            else:
+                self.clear()
+                self.bl.addWidget(lbl("Inga matcher än", "font-size:22px; font-weight:700;"))
+                self.bl.addWidget(lbl("Spela en CS2-match så analyserar xhu Coach den automatiskt när den är slut. "
+                                      "Första gången behöver CS2 startas om en gång efter att xhu installerats.",
+                                      "color:#a8a8a8;", wrap=True))
+                self.bl.addStretch(1)
+
+        def clear(self):
+            while self.bl.count():
+                it = self.bl.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+                elif it.layout():
+                    QWidget().setLayout(it.layout())
+
+        def tile(self, value, name, sub=""):
+            f = QFrame()
+            f.setObjectName("tile")
+            v = QVBoxLayout(f)
+            v.setContentsMargins(16, 12, 16, 12)
+            v.addWidget(lbl(str(value), f"font-size:26px; font-weight:800; color:{LIME};"))
+            v.addWidget(lbl(name, "color:#bdbdbd; font-size:12px;"))
+            if sub:
+                v.addWidget(lbl(sub, "color:#7a7a7a; font-size:11px;"))
+            return f
+
+        def tip_box(self, t, obj="tip"):
+            f = QFrame()
+            f.setObjectName(obj)
+            v = QVBoxLayout(f)
+            v.setContentsMargins(16, 12, 16, 12)
+            v.addWidget(lbl(t["title"], "font-weight:700; font-size:15px;"))
+            v.addWidget(lbl(t["text"], "color:#c8c8c8;", wrap=True))
+            return f
+
+        def show_report(self, r):
+            self.cur = r
+            self.clear()
+            res_color = LIME if r["result"] == "Vinst" else ("#ff6b6b" if r["result"] == "Förlust" else "#cccccc")
+            top = QHBoxLayout()
+            top.addWidget(lbl(f"{map_name(r['map'])} &nbsp;<span style='color:{res_color}'>{r['score'][0]}–{r['score'][1]} {r['result']}</span>",
+                              "font-size:24px; font-weight:800;"))
+            top.addStretch(1)
+            top.addWidget(lbl(r["date"], "color:#8a8a8a;"))
+            self.bl.addLayout(top)
+            hist = r.get("history") or {}
+
+            def cmp(key, val, better_high=True):
+                if not hist or key not in hist:
+                    return ""
+                d = val - hist[key]
+                arrow = "▲" if d > 0 else "▼"
+                good = (d > 0) == better_high
+                return f"<span style='color:{'#8fd400' if good else '#ff6b6b'}'>{arrow} snitt {hist[key]}</span>"
+            g = QGridLayout()
+            g.setSpacing(10)
+            g.addWidget(self.tile(r["kd"], "K/D", cmp("kd", r["kd"])), 0, 0)
+            g.addWidget(self.tile(r["adr"], "ADR (skada/runda)", cmp("adr", r["adr"])), 0, 1)
+            g.addWidget(self.tile(f"{r['hs_pct']} %", "Headshots", cmp("hs_pct", r["hs_pct"])), 0, 2)
+            g.addWidget(self.tile(f"{r['kills']}/{r['deaths']}", "Kills/döda", f"{r['multikills']} multikills"), 0, 3)
+            self.bl.addLayout(g)
+
+            self.bl.addWidget(lbl("Rundor – grönt vunnen, rött förlorad, siffran är dina kills", "color:#8a8a8a; font-size:12px;"))
+            self.bl.addWidget(Timeline(r["timeline"]))
+            sides = []
+            for name, s in (("CT", r["ct"]), ("T", r["t"])):
+                if s["rounds"]:
+                    sides.append(f"<b>{name}</b>: {s['won']}/{s['rounds']} rundor · K/D {s['kd']} · ADR {s['adr']}")
+            if sides:
+                self.bl.addWidget(lbl(" &nbsp;&nbsp;|&nbsp;&nbsp; ".join(sides), "color:#bdbdbd;"))
+
+            self.bl.addWidget(lbl("Styrka", f"color:{LIME}; font-weight:700; margin-top:6px;"))
+            self.bl.addWidget(lbl(r["strength"], "color:#d8d8d8;", wrap=True))
+            self.bl.addWidget(lbl("Att jobba på till nästa match", "font-size:17px; font-weight:800; margin-top:6px;"))
+            for t in r["tips"]:
+                self.bl.addWidget(self.tip_box(t))
+            self.ai_box = QVBoxLayout()
+            self.bl.addLayout(self.ai_box)
+            if r.get("ai_tips"):
+                self.render_ai(r["ai_tips"])
+            else:
+                row = QHBoxLayout()
+                self.ai_btn = QPushButton("Fråga AI-coachen")
+                self.ai_btn.setObjectName("primary")
+                self.ai_btn.clicked.connect(self.ask_ai)
+                self.ai_state = lbl("Den lokala AI:n ger egna tips utifrån din statistik.", "color:#8a8a8a;")
+                row.addWidget(self.ai_btn)
+                row.addWidget(self.ai_state, 1)
+                self.ai_box.addLayout(row)
+                if not os.path.exists(os.path.join(HOME, ".config/containers/systemd/ollama.container")):
+                    self.ai_btn.setEnabled(False)
+                    self.ai_state.setText("Installera lokal AI (xhu AI – installation) för att få AI-tips.")
+
+            trend = [x for x in reversed(self.reports[:10])]
+            sp = QHBoxLayout()
+            sp.addWidget(Spark([x["adr"] for x in trend], "ADR senaste matcherna"), 1)
+            sp.addWidget(Spark([x["kd"] for x in trend], "K/D senaste matcherna"), 1)
+            self.bl.addLayout(sp)
+            self.bl.addStretch(1)
+
+        def render_ai(self, tips):
+            self.ai_box.addWidget(lbl("AI-coachen", "color:#C878FF; font-weight:800; margin-top:6px;"))
+            for t in tips:
+                self.ai_box.addWidget(self.tip_box(t, "ai"))
+
+        def ask_ai(self):
+            self.ai_btn.setEnabled(False)
+            self.ai_state.setText("AI-coachen tänker … (startar den lokala AI:n om den är avstängd)")
+            self.worker = AIWorker(self.cur)
+            self.worker.done.connect(self.on_ai)
+            self.worker.start()
+
+        def on_ai(self, tips, err):
+            if not tips:
+                self.ai_state.setText(err or "Inget svar.")
+                self.ai_btn.setEnabled(True)
+                return
+            self.cur["ai_tips"] = tips
+            path = self.cur.get("_path")
+            if path:
+                data = {k: v for k, v in self.cur.items() if k != "_path"}
+                json.dump(data, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            while self.ai_box.count():
+                it = self.ai_box.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+                elif it.layout():
+                    QWidget().setLayout(it.layout())
+            self.render_ai(tips)
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setStyleSheet(STYLE)
+    w = Coach()
+    w.show()
+    return app, w
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] == "analyze" and len(a) >= 2:
+        sys.exit(cmd_analyze(a[1], "--notify" in a))
+    app, w = gui(a[1] if a and a[0] == "open" and len(a) > 1 else None)
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

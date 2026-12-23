@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PT-läge – rörlighetspass
+Comment=3,5 minuter rörlighet för gamers med timer
+Exec=/usr/bin/xhu-pt ovning
+Icon=xhu-pt
+Categories=Game;Utility;
+Keywords=pt;paus;stretch;rörlighet;träning;

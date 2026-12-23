@@ -71,6 +71,8 @@ REPO = "https://github.com/xhution/xhu-gaming-os"
 XHU_WELCOME = [
     ("xhu gaming OS på GitHub", "Nyheter, instruktioner och felrapporter.", f"xdg-open {REPO}"),
     ("Uppdatera med xhu Updater", "Uppdatera systemet, program och behållare i ett svep.", "/usr/bin/xhu-updater"),
+    ("xhu Coach", "Analys av dina CS2-matcher med tre tips till nästa match.", "/usr/bin/xhu-coach"),
+    ("PT-läge: rörlighetspass", "3,5 minuter rörlighet för nacke, axlar, handleder och höfter.", "/usr/bin/xhu-pt ovning"),
     ("Inspelning & streaming", "Spela in eller streama automatiskt när ett spel startar.", "/usr/bin/xhu-capture-setup"),
     ("Lokal AI", "Installera eller ändra AI-chatt och Claude Code.", "/usr/bin/xhu-ai-installer"),
     ("Öppna Bazaar", "Programbutiken – Discord, Heroic, Viper och mycket mer.", "gtk4-launch io.github.kolunmi.Bazaar"),
@@ -257,6 +259,8 @@ SWITCHES = [
     ("autoklipp", "Autoklipp", "Klipper ut frags och höjdpunkter när spelet är slut."),
     ("ai-paus", "Pausa AI vid spel", "Stänger av den lokala AI:n när ett spel startar."),
     ("ai", "Lokal AI", "Ollama och xhu AI-chatt – stäng av för att frigöra grafikkortet."),
+    ("pt", "PT-läge", "Påminner om paus, vatten och rörlighet medan du spelar – aldrig mitt i en CS2-runda."),
+    ("coach", "xhu Coach", "Analyserar varje CS2-match och ger tre konkreta tips till nästa."),
 ]
 
 
@@ -386,6 +390,10 @@ class Portal(QWidget):
         for c in self.switches:
             self.cards.append(c)
             lay.addWidget(c)
+        pt = Card("PT-läge: starta ett rörlighetspass nu", "3,5 minuter med timer – perfekt mellan matcherna.",
+                  "/usr/bin/xhu-pt ovning")
+        self.cards.append(pt)
+        lay.addWidget(pt)
         more = Card("Fler inställningar för inspelning och klipp",
                     "Mapp, codec, plattform, klipplängd och YouTube.", "/usr/bin/xhu-capture-setup")
         self.cards.append(more)

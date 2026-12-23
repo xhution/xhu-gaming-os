@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Coach
+Comment=Analys av dina CS2-matcher med tips till nästa match
+Exec=/usr/bin/xhu-coach
+Icon=xhu-coach
+Categories=Game;
+Keywords=cs2;coach;statistik;stats;

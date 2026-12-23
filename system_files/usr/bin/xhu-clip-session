@@ -223,6 +223,208 @@ def vertical(clip, out):
     return subprocess.run(cmd).returncode == 0 and os.path.exists(out)
 
 
+# ---------- montage med xhu-intro ----------
+
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+W, H, FPS = 1920, 1080, 60
+
+
+def font(bold=True):
+    try:
+        f = subprocess.run(["fc-match", "-f", "%{file}", "Inter:bold" if bold else "Inter"],
+                           capture_output=True, text=True).stdout.strip()
+        if f and os.path.exists(f):
+            return f
+    except OSError:
+        pass
+    for f in ("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+        if os.path.exists(f):
+            return f
+    return ""
+
+
+def has_filter(name):
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+    return re.search(rf"\s{name}\s", out) is not None
+
+
+def esc(text):
+    """Text till ffmpegs drawtext."""
+    return text.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\u2019").replace("%", "\\%")
+
+
+def enc_args():
+    enc, args = h264_encoder()
+    return ["-c:v", enc, *args, "-pix_fmt", "yuv420p", "-r", str(FPS),
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+
+
+def run(cmd):
+    r = subprocess.run(["nice", "-n", "10", *cmd], capture_output=True, text=True)
+    if r.returncode != 0:
+        log("ffmpeg: " + r.stderr.strip()[-400:])
+    return r.returncode == 0
+
+
+def make_intro(out, title, sub, dur=2.6):
+    """Animerad xhu-intro: loggan zoomar in med ett grönt sken, titel under."""
+    f = font()
+    txt = has_filter("drawtext") and f
+    v = (f"color=c=0x0b0b0b:s={W}x{H}:r={FPS}:d={dur}[bg];"
+         f"[1:v]scale=420:420,format=rgba,fade=t=in:st=0:d=0.5:alpha=1[lg];"
+         f"[lg]scale=w='420*(0.72+0.28*min(1,t/0.7))':h=-1:eval=frame[lgz];"
+         f"[bg]drawbox=x=0:y={H//2+260}:w='min({W},{W}*t/0.9)':h=4:color=0xBFFF00:t=fill[bg2];"
+         f"[bg2][lgz]overlay=x=(W-w)/2:y=(H-h)/2-90:shortest=1[v0]")
+    if txt:
+        v += (f";[v0]drawtext=fontfile='{f}':text='{esc(title)}':fontcolor=white:fontsize=64:"
+              f"x=(w-text_w)/2:y={H//2+150}:alpha='min(1,max(0,(t-0.5)/0.4))',"
+              f"drawtext=fontfile='{f}':text='{esc(sub)}':fontcolor=0xBFFF00:fontsize=34:"
+              f"x=(w-text_w)/2:y={H//2+300}:alpha='min(1,max(0,(t-0.8)/0.4))'[v1]")
+    else:
+        v += ";[v0]null[v1]"
+    v += f";[v1]fade=t=out:st={dur-0.3}:d=0.3[v]"
+    return run(["ffmpeg", "-hide_banner", "-y", "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={dur}",
+                "-loop", "1", "-t", str(dur), "-i", LOGO, "-filter_complex", v, "-map", "[v]", "-map", "0:a",
+                "-t", str(dur), *enc_args(), out])
+
+
+def make_outro(out, dur=2.2):
+    f = font()
+    v = (f"color=c=0x0b0b0b:s={W}x{H}:r={FPS}:d={dur}[bg];[1:v]scale=260:260,format=rgba[lg];"
+         f"[bg][lg]overlay=x=(W-w)/2:y=(H-h)/2-60[v0]")
+    if has_filter("drawtext") and f:
+        v += (f";[v0]drawtext=fontfile='{f}':text='xhu gaming OS':fontcolor=white:fontsize=48:"
+              f"x=(w-text_w)/2:y={H//2+110}[v1]")
+    else:
+        v += ";[v0]null[v1]"
+    v += f";[v1]fade=t=in:st=0:d=0.3,fade=t=out:st={dur-0.5}:d=0.5[v]"
+    return run(["ffmpeg", "-hide_banner", "-y", "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={dur}",
+                "-loop", "1", "-t", str(dur), "-i", LOGO, "-filter_complex", v, "-map", "[v]", "-map", "0:a",
+                "-t", str(dur), *enc_args(), out])
+
+
+def make_segment(clip, label, out):
+    """Ett klipp i montaget: samma storlek och fps, text i hörnet, mjuk in- och uttoning."""
+    d = duration(clip)
+    f = font()
+    v = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
+         f"fps={FPS},setsar=1")
+    if has_filter("drawtext") and f and label:
+        bw = 60 + len(label) * 34
+        v += (f",drawbox=x={(W - bw) // 2}:y={H - 300}:w={bw}:h=82:color=0xBFFF00@0.92:t=fill:"
+              f"enable='lt(t,2.5)',drawtext=fontfile='{f}':text='{esc(label)}':fontcolor=0x0b0b0b:fontsize=54:"
+              f"x=(w-text_w)/2:y={H - 286}:enable='lt(t,2.5)'")
+    v += f",fade=t=in:st=0:d=0.25,fade=t=out:st={max(0, d - 0.3):.2f}:d=0.3[v]"
+    a = f"[0:a]aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.2,afade=t=out:st={max(0, d - 0.3):.2f}:d=0.3[a]"
+    if has_audio(clip):
+        return run(["ffmpeg", "-hide_banner", "-y", "-i", clip, "-filter_complex", f"{v};{a}",
+                    "-map", "[v]", "-map", "[a]", *enc_args(), out])
+    return run(["ffmpeg", "-hide_banner", "-y", "-i", clip, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-filter_complex", v, "-map", "[v]", "-map", "1:a", "-shortest", *enc_args(), out])
+
+
+def music_track(c):
+    folder = os.path.expanduser(c.get("XHU_CLIP_MUSIC_DIR", "") or "")
+    if not folder:
+        try:
+            folder = subprocess.run(["xdg-user-dir", "MUSIC"], capture_output=True, text=True).stdout.strip()
+        except OSError:
+            folder = os.path.expanduser("~/Music")
+        folder = os.path.join(folder or os.path.expanduser("~/Music"), "xhu-montage")
+    os.makedirs(folder, exist_ok=True)
+    songs = [os.path.join(folder, x) for x in sorted(os.listdir(folder))
+             if x.lower().endswith((".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav"))]
+    if not songs:
+        return None
+    import random
+    return random.choice(songs)
+
+
+def add_music(video, song, out):
+    d = duration(video)
+    fc = (f"[1:a]aresample=48000,volume=0.5,afade=t=in:d=1,afade=t=out:st={max(0, d - 2.5):.2f}:d=2.5[m];"
+          f"[0:a]volume=0.85[g];[g][m]amix=inputs=2:duration=first:normalize=0[a]")
+    return run(["ffmpeg", "-hide_banner", "-y", "-i", video, "-stream_loop", "-1", "-i", song,
+                "-filter_complex", fc, "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", out])
+
+
+def to_vertical(video, out):
+    """9:16 med suddig bakgrund och hela bilden i mitten – för TikTok, Instagram och Shorts."""
+    enc, args = h264_encoder()
+    fc = ("[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+          "boxblur=20:2,eq=brightness=-0.12[bg];[b]scale=1080:-2[fg];"
+          "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]")
+    return run(["ffmpeg", "-hide_banner", "-y", "-i", video, "-filter_complex", fc, "-map", "[v]", "-map", "0:a?",
+                "-c:v", enc, *args, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart", out])
+
+
+def build_montage(clips, out_dir, game, c):
+    """clips: lista med fönster (file, label, score, start). Returnerar (montage, stående montage)."""
+    tmp = os.path.join(out_dir, ".montage-tmp")
+    os.makedirs(tmp, exist_ok=True)
+    intro_on = c.get("XHU_CLIP_INTRO", "yes") == "yes"
+    try:
+        best = sorted(sorted(clips, key=lambda w: -w["score"])[:12], key=lambda w: w["start"])
+        segs = []
+        for i, w in enumerate(best, 1):
+            set_status(f"Montage: klipp {i}/{len(best)} …")
+            seg = os.path.join(tmp, f"seg{i:02d}.mp4")
+            label = w["label"] if w["label"] not in ("Höjdpunkt", "Kill") else ""
+            if make_segment(w["file"], label, seg):
+                segs.append((seg, w))
+        if len(segs) < 2:
+            return None, None
+        intro = outro = None
+        if intro_on:
+            set_status("Montage: xhu-intro …")
+            intro = os.path.join(tmp, "intro.mp4")
+            if not make_intro(intro, f"{game}", f"HÖJDPUNKTER · {time.strftime('%Y-%m-%d')}"):
+                intro = None
+            outro = os.path.join(tmp, "outro.mp4")
+            if not make_outro(outro):
+                outro = None
+        parts = ([intro] if intro else []) + [s for s, _ in segs] + ([outro] if outro else [])
+        raw = os.path.join(tmp, "montage-raw.mp4")
+        if not concat(parts, raw):
+            return None, None
+        montage = os.path.join(out_dir, "Montage.mp4")
+        song = music_track(c) if c.get("XHU_CLIP_MUSIC", "yes") == "yes" else None
+        if song and add_music(raw, song, montage):
+            log(f"musik: {os.path.basename(song)}")
+        else:
+            shutil.move(raw, montage)
+
+        vert = None
+        if c.get("XHU_CLIP_VERTICAL", "yes") == "yes":
+            set_status("Montage: stående version …")
+            # Shorts/TikTok: högst 60 s – bästa klippen först tills det är fullt
+            budget, pick = 55.0 - (duration(intro) if intro else 0), []
+            for s, w in sorted(segs, key=lambda x: -x[1]["score"]):
+                d = duration(s)
+                if d <= budget:
+                    pick.append((s, w))
+                    budget -= d
+            pick.sort(key=lambda x: x[1]["start"])
+            if pick:
+                short_raw = os.path.join(tmp, "short-raw.mp4")
+                if concat(([intro] if intro else []) + [s for s, _ in pick], short_raw):
+                    if song:
+                        withm = os.path.join(tmp, "short-music.mp4")
+                        if add_music(short_raw, song, withm):
+                            short_raw = withm
+                    vdir = os.path.join(out_dir, "Stående (TikTok, Instagram, Shorts)")
+                    os.makedirs(vdir, exist_ok=True)
+                    vert = os.path.join(vdir, "Montage_9x16.mp4")
+                    if not to_vertical(short_raw, vert):
+                        vert = None
+        return montage, vert
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def safe(text):
     return re.sub(r"[^A-Za-z0-9åäöÅÄÖ _.-]+", "", text).strip().replace(" ", "_") or "klipp"
 
@@ -285,13 +487,15 @@ def main():
                 clips.append(w)
         log(f"{len(clips)} klipp i {out_dir}")
 
-        montage = None
+        montage = vert_montage = None
         if want_montage and len(clips) >= 2:
             set_status(f"Gör montage av {game} …")
-            best = sorted(sorted(clips, key=lambda w: -w["score"])[:12], key=lambda w: w["start"])
-            montage = os.path.join(out_dir, "Montage.mp4")
-            if not concat([w["file"] for w in best], montage):
-                montage = None
+            montage, vert_montage = build_montage(clips, out_dir, game, c)
+            if not montage:                      # reserv: klippen rakt av, utan intro
+                best = sorted(sorted(clips, key=lambda w: -w["score"])[:12], key=lambda w: w["start"])
+                montage = os.path.join(out_dir, "Montage.mp4")
+                if not concat([w["file"] for w in best], montage):
+                    montage = None
 
         if want_vertical and clips:
             vdir = os.path.join(out_dir, "Stående (TikTok, Instagram, Shorts)")

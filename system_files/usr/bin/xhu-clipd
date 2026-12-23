@@ -41,9 +41,23 @@ GSI_CFG = f'''"xhu gaming OS autoklipp"
    "player_id" "1"
    "player_state" "1"
    "player_match_stats" "1"
+   "player_weapons" "1"
  }}
 }}
 '''
+
+
+FEATURES = os.path.join(HOME, ".config/xhu/features.conf")
+
+
+def coach_on():
+    try:
+        for line in open(FEATURES, encoding="utf-8"):
+            if line.startswith("XHU_COACH="):
+                return "no" not in line
+    except OSError:
+        pass
+    return True
 
 
 def log(msg):
@@ -143,6 +157,113 @@ class CS2State:
 
 CS2 = CS2State()
 
+COACH_DIR = os.path.join(HOME, ".local/share/xhu/coach/matches")
+PHASE_FILE = os.path.join(RUN, "cs2-phase")
+
+
+class CoachRecorder:
+    """Sparar statistik per runda till xhu Coach (~/.local/share/xhu/coach/matches/*.jsonl)."""
+
+    def __init__(self):
+        self.file = None
+        self.map = None
+        self.round = None
+        self.cur = None
+        self.last_phase = None
+        self.finished = False
+
+    def write(self, rec):
+        if not self.file:
+            return
+        os.makedirs(COACH_DIR, exist_ok=True)
+        with open(self.file, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def set_phase(self, text):
+        try:
+            os.makedirs(RUN, exist_ok=True)
+            with open(PHASE_FILE, "w") as fh:
+                fh.write(text)
+        except OSError:
+            pass
+
+    def start_match(self, mp, mode):
+        stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
+        self.file = os.path.join(COACH_DIR, f"{stamp}_{mp}.jsonl")
+        self.map, self.round, self.cur, self.finished = mp, None, None, False
+        self.write({"type": "match", "t": time.time(), "map": mp, "mode": mode})
+        log(f"coach: ny match {mp}")
+
+    def update(self, data):
+        provider = (data.get("provider") or {}).get("steamid")
+        player = data.get("player") or {}
+        mp = data.get("map") or {}
+        rnd = data.get("round") or {}
+        mapname, mphase = mp.get("name"), mp.get("phase")
+        rphase = rnd.get("phase") or mphase or ""
+        self.set_phase(f"{mphase or ''} {rphase}".strip())
+        if not mapname or not provider:
+            return
+        if mphase == "warmup":
+            self.map = None          # nästa live-runda startar en ny match
+            return
+        if mapname != self.map or self.file is None:
+            if mphase not in ("live", "intermission", "gameover"):
+                return
+            self.start_match(mapname, mp.get("mode", ""))
+        if self.finished:
+            return
+        own = player.get("steamid") == provider
+        state = player.get("state") or {}
+        rnum = mp.get("round", 0)
+
+        if rphase in ("freezetime", "live") and (self.cur is None or self.cur["round"] != rnum):
+            self.cur = {"type": "round", "round": rnum + 1, "team": player.get("team") if own else None,
+                        "money": state.get("money"), "equip": 0, "kills": 0, "hs": 0, "dmg": 0,
+                        "died": False, "died_at": None, "live_t": None, "flashed_max": 0}
+        cur = self.cur
+        if cur and own:
+            if rphase == "live":
+                if cur["live_t"] is None:
+                    cur["live_t"] = time.time()
+                    cur["equip"] = state.get("equip_value", 0)
+                    cur["money"] = state.get("money", cur["money"])
+                    weps = player.get("weapons") or {}
+                    cur["weapons"] = [w.get("name", "").replace("weapon_", "") for w in weps.values()
+                                      if w.get("type") not in ("Knife", "C4", "StackableItem")][:4]
+                cur["flashed_max"] = max(cur["flashed_max"], state.get("flashed", 0) or 0)
+            cur["kills"] = max(cur["kills"], state.get("round_kills", 0) or 0)
+            cur["hs"] = max(cur["hs"], state.get("round_killhs", 0) or 0)
+            cur["dmg"] = max(cur["dmg"], state.get("round_totaldmg", 0) or 0)
+            if state.get("health", 100) == 0 and not cur["died"] and cur["live_t"]:
+                cur["died"] = True
+                cur["died_at"] = round(time.time() - cur["live_t"], 1)
+
+        if rphase == "over" and self.last_phase != "over" and cur:
+            win = rnd.get("win_team")
+            cur["won"] = bool(win and cur.get("team") and win == cur["team"])
+            cur["bomb"] = rnd.get("bomb")
+            self.write(cur)
+            self.cur = None
+        if mphase == "gameover" and not self.finished:
+            stats = player.get("match_stats") or {}
+            self.write({"type": "end", "t": time.time(), "team": player.get("team"),
+                        "ct": (mp.get("team_ct") or {}).get("score"), "tt": (mp.get("team_t") or {}).get("score"),
+                        "kills": stats.get("kills"), "assists": stats.get("assists"),
+                        "deaths": stats.get("deaths"), "mvps": stats.get("mvps"), "score": stats.get("score")})
+            self.finished = True
+            log("coach: matchen är slut – analyserar")
+            try:
+                import subprocess
+                subprocess.Popen(["/usr/bin/xhu-coach", "analyze", self.file, "--notify"],
+                                 start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError as e:
+                log(f"coach: {e}")
+        self.last_phase = rphase
+
+
+COACH = CoachRecorder()
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -166,6 +287,13 @@ class Handler(BaseHTTPRequestHandler):
             CS2.update(data)
         except Exception as e:  # spelet ska aldrig kunna krascha tjänsten
             log(f"fel i CS2-data: {e}")
+        try:
+            if coach_on():
+                COACH.update(data)
+            else:
+                COACH.set_phase(f"{(data.get('map') or {}).get('phase', '')} {(data.get('round') or {}).get('phase', '')}".strip())
+        except Exception as e:
+            log(f"fel i coach-data: {e}")
 
 
 def keep_config():

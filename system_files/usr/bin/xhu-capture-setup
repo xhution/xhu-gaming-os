@@ -389,7 +389,7 @@ class Setup(QWidget):
         body.addWidget(label("Autoklipp", "h1"))
         body.addWidget(label("CS2: varje kill blir ett klipp, och multikills och aces hamnar först. "
                              "Andra spel: de mest intensiva ögonblicken hittas i ljudet. "
-                             "Tryck Meta+Alt+K mitt i spelet för att markera ett eget klipp.", "muted", wrap=True))
+                             "Meta+Alt+K markerar ett eget klipp. Lägg egen musik i Musik/xhu-montage.", "muted", wrap=True))
         c = self.conf
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
@@ -400,8 +400,12 @@ class Setup(QWidget):
         self.t_yt = self.toggle("Ladda upp montaget till YouTube", c.get("XHU_CLIP_YOUTUBE", "no") == "yes")
         grid.addWidget(self.t_clip, 0, 0)
         grid.addWidget(self.t_montage, 0, 1)
+        self.t_intro = self.toggle("xhu-intro och text i montaget", c.get("XHU_CLIP_INTRO", "yes") == "yes")
+        self.t_music = self.toggle("Musik från mappen Musik/xhu-montage", c.get("XHU_CLIP_MUSIC", "yes") == "yes")
         grid.addWidget(self.t_vertical, 1, 0)
         grid.addWidget(self.t_yt, 1, 1)
+        grid.addWidget(self.t_intro, 2, 0)
+        grid.addWidget(self.t_music, 2, 1)
         body.addLayout(grid)
 
         row = QHBoxLayout()
@@ -517,6 +521,8 @@ class Setup(QWidget):
             "XHU_CLIP_MONTAGE": "yes" if self.t_montage.isChecked() else "no",
             "XHU_CLIP_VERTICAL": "yes" if self.t_vertical.isChecked() else "no",
             "XHU_CLIP_YOUTUBE": "yes" if self.t_yt.isChecked() else "no",
+            "XHU_CLIP_INTRO": "yes" if self.t_intro.isChecked() else "no",
+            "XHU_CLIP_MUSIC": "yes" if self.t_music.isChecked() else "no",
             "XHU_CLIP_BEFORE": self.c_before.currentData(),
             "XHU_CLIP_AFTER": self.c_after.currentData(),
             "XHU_CLIP_YT_PRIVACY": self.c_priv.currentData(),

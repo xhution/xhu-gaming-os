@@ -5,7 +5,7 @@
   xhu-toggle --json               för xhu Portal
   xhu-toggle NAMN on|off|toggle   ändrar ett reglage
 
-Namn: spelvakt, inspelning, autoklipp, ai-paus, ai
+Namn: spelvakt, inspelning, autoklipp, ai-paus, ai, pt, coach
 """
 import json
 import os
@@ -22,7 +22,33 @@ SWITCHES = [
     ("autoklipp", "Autoklipp", "Klipper ut frags och höjdpunkter när spelet är slut."),
     ("ai-paus", "Pausa AI vid spel", "Stänger av den lokala AI:n när ett spel startar så spelet får hela grafikkortet."),
     ("ai", "Lokal AI", "Ollama och xhu AI-chatt."),
+    ("pt", "PT-läge", "Påminner om paus, vatten och rörlighet medan du spelar – aldrig mitt i en CS2-runda."),
+    ("coach", "xhu Coach", "Analyserar varje CS2-match och ger tre tips till nästa."),
 ]
+FEATURES = os.path.expanduser("~/.config/xhu/features.conf")
+
+
+def read_features():
+    vals = {}
+    try:
+        for line in open(FEATURES, encoding="utf-8"):
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, _, v = line.strip().partition("=")
+                p = shlex.split(v) if v else [""]
+                vals[k] = p[0] if p else ""
+    except (OSError, ValueError):
+        pass
+    return vals
+
+
+def set_feature(key, value):
+    vals = read_features()
+    vals[key] = value
+    os.makedirs(os.path.dirname(FEATURES), exist_ok=True)
+    with open(FEATURES, "w", encoding="utf-8") as fh:
+        fh.write("# xhu gaming OS – funktioner (ändras i xhu Portal → Spelläge)\n")
+        for k, v in vals.items():
+            fh.write(f"{k}={shlex.quote(v)}\n")
 
 
 def read_conf():
@@ -92,6 +118,9 @@ def state():
         "ai": {"on": unit_on("ollama.service"), "available": ai_installed,
                "note": "" if ai_installed else "Lokal AI är inte installerad"},
     }
+    feat = read_features()
+    st["pt"] = {"on": feat.get("XHU_PT", "yes") == "yes", "available": True, "note": ""}
+    st["coach"] = {"on": feat.get("XHU_COACH", "yes") == "yes", "available": True, "note": ""}
     for key, title, desc in SWITCHES:
         st[key].update(title=title, desc=desc)
     return st
@@ -117,6 +146,13 @@ def apply(name, on):
         service("xhu-clipd.service", on)
     elif name == "ai-paus":
         set_conf("XHU_AI_STOP_ON_GAME", "yes" if on else "no")
+    elif name == "pt":
+        set_feature("XHU_PT", "yes" if on else "no")
+        service("xhu-pt.service", on)
+    elif name == "coach":
+        set_feature("XHU_COACH", "yes" if on else "no")
+        if on:
+            service("xhu-clipd.service", True)
     elif name == "ai":
         subprocess.run(["/usr/bin/xhu-ai-start" if on else "/usr/bin/xhu-ai-stop"])
     else:

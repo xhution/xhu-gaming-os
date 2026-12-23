@@ -1,0 +1,13 @@
+[Unit]
+Description=xhu PT-läge – påminnelser om paus, vatten och rörlighet
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/xhu-pt daemon
+Restart=on-failure
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=graphical-session.target
