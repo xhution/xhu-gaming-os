@@ -206,6 +206,7 @@ EOF
   touch "$STATE/ai-installed"
 fi
 /usr/bin/xhu-desktop-icons || true
+/usr/bin/xhu-ai-ui || true
 
 echo "@@DONE"
 echo

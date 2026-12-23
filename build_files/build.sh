@@ -29,7 +29,7 @@ mkdir -p /usr/share/ublue-os/just
 cat /usr/share/xhu-gaming-os/xhu.just >> /usr/share/ublue-os/just/60-custom.just
 
 # --- Utseende: färgschema, ikoner, inloggningsskärm ---
-chmod 0755 /usr/bin/xhu-theme-apply
+chmod 0755 /usr/bin/xhu-theme-apply /usr/bin/xhu-ai-ui
 gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
 echo "Inloggning – installerat: $(rpm -q sddm plasma-login-manager 2>/dev/null | tr '\n' ' ')"
 ls /usr/share/sddm/themes 2>/dev/null || true

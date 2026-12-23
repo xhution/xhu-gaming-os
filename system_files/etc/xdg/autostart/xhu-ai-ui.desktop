@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=xhu gaming OS – AI-knappar
+Exec=/usr/bin/xhu-ai-ui
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-autostart-phase=2

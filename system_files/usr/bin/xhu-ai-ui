@@ -1,0 +1,58 @@
+#!/bin/bash
+# xhu gaming OS – visar Starta AI / Stäng av AI bara om lokal AI är installerad
+# (aktivitetsfältet, skrivbordet och menyn). Körs vid inloggning och efter AI-installationen.
+installed=0
+[ -f "$HOME/.config/containers/systemd/ollama.container" ] && installed=1
+
+# --- Menyn: dölj knapparna med en egen kopia (NoDisplay) när AI saknas
+LOCAL="$HOME/.local/share/applications"
+mkdir -p "$LOCAL"
+for app in xhu-ai-start xhu-ai-stop; do
+  f="$LOCAL/$app.desktop"
+  if [ "$installed" = 1 ]; then
+    grep -q '^X-xhu-hidden=true' "$f" 2>/dev/null && rm -f "$f"
+  elif [ -f "/usr/share/applications/$app.desktop" ]; then
+    { grep -v '^NoDisplay=' "/usr/share/applications/$app.desktop"; echo "NoDisplay=true"; echo "X-xhu-hidden=true"; } > "$f"
+  fi
+done
+
+# --- Skrivbordet
+DESK="$(xdg-user-dir DESKTOP 2>/dev/null)"
+[ -z "$DESK" ] || [ "$DESK" = "$HOME" ] && DESK="$HOME/Desktop"
+mkdir -p "$DESK"
+for app in xhu-ai-start xhu-ai-stop; do
+  if [ "$installed" = 1 ]; then
+    [ -f "$DESK/$app.desktop" ] || { cp "/usr/share/applications/$app.desktop" "$DESK/" && chmod +x "$DESK/$app.desktop"; }
+  else
+    rm -f "$DESK/$app.desktop"
+  fi
+done
+
+# --- Aktivitetsfältet (via Plasma, vänta tills skrivbordet är igång)
+QDBUS=$(command -v qdbus6 || command -v qdbus)
+[ -n "$QDBUS" ] || exit 0
+for i in $(seq 1 30); do
+  "$QDBUS" org.kde.plasmashell /PlasmaShell >/dev/null 2>&1 && break
+  sleep 1
+done
+read -r -d '' JS <<JSEOF
+var want = $installed === 1;
+var ai = ["applications:xhu-ai-start.desktop", "applications:xhu-ai-stop.desktop"];
+var ps = panels();
+for (var i = 0; i < ps.length; i++) {
+  var ws = ps[i].widgets();
+  for (var j = 0; j < ws.length; j++) {
+    var w = ws[j];
+    if (w.type !== "org.kde.plasma.icontasks" && w.type !== "org.kde.plasma.taskmanager") continue;
+    w.currentConfigGroup = ["General"];
+    var list = String(w.readConfig("launchers", "")).split(",").filter(function (x) { return x.trim() !== ""; });
+    var has = list.indexOf(ai[0]) >= 0;
+    if (want && !has) { list = ai.concat(list.filter(function (x) { return ai.indexOf(x) < 0; })); }
+    else if (!want && (has || list.indexOf(ai[1]) >= 0)) { list = list.filter(function (x) { return ai.indexOf(x) < 0; }); }
+    else continue;
+    w.writeConfig("launchers", list.join(","));
+  }
+}
+JSEOF
+"$QDBUS" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$JS" >/dev/null 2>&1
+exit 0
