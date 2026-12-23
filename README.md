@@ -7,6 +7,24 @@ Under **Actions → Bygg xhu live-ISO** finns färdiga ISO-filer att ladda ner (
 Skriv ISO:n till ett USB-minne med t.ex. [Fedora Media Writer](https://fedoraproject.org/workstation/download) eller Ventoy,
 starta datorn från USB-minnet och välj **Installera xhu gaming OS**.
 
+## Snabb nedladdning (Cloudflare R2)
+
+GitHub skickar stora filer långsamt. När R2 är inställt laddar varje ISO-bygge upp ISO:n till Cloudflare,
+och du får en vanlig, snabb direktlänk. Det är gratis upp till 10 GB. Båda ISO:erna kostar några kronor i månaden.
+
+1. Skapa ett konto på [dash.cloudflare.com](https://dash.cloudflare.com/sign-up). R2 kräver ett betalkort för att aktiveras, även när du håller dig inom det gratis utrymmet.
+2. **R2 Object Storage → Create bucket**, namn `xhu-gaming-os` → Create.
+3. I bucketen: **Settings → Public access → R2.dev subdomain → Allow**. Kopiera adressen, `https://pub-….r2.dev`.
+4. **R2 → Manage API tokens → Create API token**. Välj behörigheten **Object Read & Write**, och bara bucketen `xhu-gaming-os`. Kopiera **Access Key ID** och **Secret Access Key** (de visas bara en gång), plus **Account ID** från R2-översikten.
+5. På GitHub: **Settings → Secrets and variables → Actions**
+   - *Secrets:* `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`
+   - *Variables:* `R2_PUBLIC_URL` = adressen från steg 3
+6. **Actions → Bygg xhu live-ISO → Run workflow.** När bygget är klart står länkarna överst i körningen:
+   - `…r2.dev/xhu-gaming-os-nvidia-live-amd64.iso` (Nvidia)
+   - `…r2.dev/xhu-gaming-os-live-amd64.iso` (AMD/Intel)
+
+Klistra aldrig in nycklarna i en chatt eller i koden. De ska bara ligga under GitHubs Secrets.
+
 ## Secure Boot
 Med Secure Boot på läggs en nyckel till under installationen. Vid nästa start visas en blå skärm:
 välj **Enroll MOK → Continue → Yes** och skriv lösenordet `universalblue`.

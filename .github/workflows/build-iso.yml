@@ -2,6 +2,8 @@ name: Bygg xhu live-ISO
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "0 5 * * 0"   # varje söndag, så ISO:n alltid har ett färskt system
   push:
     branches: [main]
     paths:
@@ -80,6 +82,32 @@ jobs:
           (cd "$UP" && sha256sum "$(basename "$ISO")" | tee "$(basename "$ISO")-CHECKSUM")
           ls -lh "$UP"
           echo "dir=$UP" >> "$GITHUB_OUTPUT"
+
+      - name: Ladda upp till Cloudflare R2 (snabb direktlänk)
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'xhu-gaming-os' }}
+          R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "::notice::Cloudflare R2 är inte inställt än – hoppar över (se README: Snabb nedladdning)."
+            exit 0
+          fi
+          EP="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          cd "${{ steps.upload-directory.outputs.dir }}"
+          for f in *; do
+            echo "Laddar upp $f …"
+            aws s3 cp "$f" "s3://${R2_BUCKET}/$f" --endpoint-url "$EP" --only-show-errors \
+              --content-type "$([[ $f == *.iso ]] && echo application/octet-stream || echo text/plain)"
+          done
+          if [ -n "$R2_PUBLIC_URL" ]; then
+            for f in *; do echo "::notice title=Snabb nedladdning::${R2_PUBLIC_URL%/}/$f"; done
+          fi
 
       - name: Ladda upp ISO
         uses: actions/upload-artifact@v4
