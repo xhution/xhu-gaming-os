@@ -1,5 +1,5 @@
 // xhu gaming OS: rensat aktivitetsfält (körs en gång per användare)
-// Kvar blir: Starta AI, Stäng av AI, Firefox, Steam och xhu AI-installationen.
+// Kvar blir: Starta AI, Stäng av AI, Firefox, Steam, Terminal och xhu AI-installationen.
 var allPanels = panels();
 for (var i = 0; i < allPanels.length; i++) {
     var widgets = allPanels[i].widgets();
@@ -23,6 +23,7 @@ for (var i = 0; i < allPanels.length; i++) {
             "applications:xhu-ai-stop.desktop",
             firefox,
             steam,
+            "applications:org.kde.konsole.desktop",
             "applications:xhu-ai-installer.desktop"
         ].join(","));
     }
