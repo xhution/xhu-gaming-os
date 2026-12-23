@@ -3,6 +3,7 @@
 RUN="${XDG_RUNTIME_DIR:-/tmp}/xhu-gamewatch"
 mkdir -p "$RUN"
 printf '{"t": %s, "type": "manual"}\n' "$(date +%s.%2N)" >> "$RUN/events.jsonl"
+/usr/bin/xhu-theme play xhu-clip >/dev/null 2>&1 &
 if [ -f "$RUN/capture.pid" ]; then
   notify-send -a "xhu gaming OS" -i xhu-capture -t 2500 "✂ Klipp markerat" "Det klipps ut när spelet är slut." 2>/dev/null
 else

@@ -522,6 +522,7 @@ def main():
         msg = f"{len(clips)} klipp" + (" + montage" if montage else "")
         if uploaded:
             msg += f"\nYouTube: {uploaded}"
+        subprocess.Popen(["/usr/bin/xhu-theme", "play", "complete"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         notify(f"✂ {game}: klippen är klara", msg, out_dir)
     finally:
         set_status("")

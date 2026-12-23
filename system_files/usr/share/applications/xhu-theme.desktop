@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Tema
+Comment=Välj färg, bakgrund och ljud för xhu gaming OS
+Exec=/usr/bin/xhu-theme
+Icon=xhu-theme
+Categories=Settings;
+Keywords=tema;färg;bakgrund;ljud;theme;wallpaper;

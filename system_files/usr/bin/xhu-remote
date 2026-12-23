@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""xhu Mobil – styr xhu gaming OS från mobilen (samma wifi).
+
+  xhu-remote            öppnar fönstret med QR-kod
+  xhu-remote serve      webbservern (xhu-remote.service)
+
+Mobilen öppnar http://<datorns IP>:8765 via QR-koden. Utan den hemliga koden i länken
+kommer ingen åt något. Servern svarar bara på det lokala nätverket.
+"""
+import json
+import os
+import secrets
+import shlex
+import socket
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOME = os.path.expanduser("~")
+CONF = os.path.join(HOME, ".config/xhu/remote.json")
+PORT = int(os.environ.get("XHU_REMOTE_PORT", "8765"))
+OLLAMA = "http://127.0.0.1:11434"
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+ACTIONS = {
+    "mark": ["/usr/bin/xhu-clip-mark"],
+    "ai-start": ["/usr/bin/xhu-ai-start"],
+    "ai-stop": ["/usr/bin/xhu-ai-stop", "--quiet"],
+    "cs2-start": ["/usr/bin/xhu-cs2-server", "start"],
+    "cs2-stop": ["/usr/bin/xhu-cs2-server", "stop"],
+    "gaming-mode": ["/usr/bin/xhu-gaming-mode"],
+    "pt": ["/usr/bin/xhu-pt", "ovning"],
+    "lock": ["loginctl", "lock-session"],
+}
+TOGGLES = ["spelvakt", "inspelning", "autoklipp", "ai-paus", "ai", "pt", "coach", "gaming-mode"]
+
+
+def conf():
+    try:
+        c = json.load(open(CONF, encoding="utf-8"))
+    except (OSError, ValueError):
+        c = {}
+    if not c.get("token"):
+        c["token"] = secrets.token_urlsafe(18)
+        os.makedirs(os.path.dirname(CONF), exist_ok=True)
+        fd = os.open(CONF, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(c, fh)
+    return c
+
+
+def lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 9))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+def url():
+    return f"http://{lan_ip()}:{PORT}/?k={conf()['token']}"
+
+
+def run_json(cmd):
+    try:
+        return json.loads(subprocess.run(cmd, capture_output=True, text=True, timeout=15).stdout or "null")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def record_dir():
+    try:
+        for line in open(os.path.join(HOME, ".config/xhu/capture.conf"), encoding="utf-8"):
+            if line.startswith("XHU_RECORD_DIR="):
+                v = shlex.split(line.split("=", 1)[1])
+                if v:
+                    return os.path.expanduser(v[0])
+    except (OSError, ValueError):
+        pass
+    return os.path.join(HOME, "Videos/xhu")
+
+
+def clips(limit=8):
+    base = os.path.join(record_dir(), "Klipp")
+    out = []
+    try:
+        sessions = sorted((d for d in os.scandir(base) if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)
+    except OSError:
+        return out
+    for d in sessions[:limit]:
+        files = []
+        for root, _, names in os.walk(d.path):
+            for n in sorted(names):
+                if n.endswith(".mp4"):
+                    p = os.path.join(root, n)
+                    files.append({"name": os.path.relpath(p, d.path), "path": os.path.relpath(p, base),
+                                  "mb": round(os.path.getsize(p) / 1e6, 1)})
+        files.sort(key=lambda f: (not f["name"].startswith("Montage"), "9x16" not in f["name"], f["name"]))
+        out.append({"session": d.name, "files": files})
+    return out
+
+
+def ai_chat(messages):
+    try:
+        with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=3) as r:
+            models = [m["name"] for m in json.loads(r.read()).get("models", [])]
+    except Exception:
+        return None, "Lokal AI är avstängd. Tryck på Starta AI först."
+    model = next((m for m in ("qwen3:8b", "llama3.2:3b", "gemma3:12b", "gpt-oss:20b") if m in models),
+                 models[0] if models else None)
+    if not model:
+        return None, "Inga AI-modeller är installerade."
+    body = json.dumps({"model": model, "stream": False, "messages":
+                       [{"role": "system", "content": "Du är xhu AI, en hjälpsam assistent. Svara kort och på svenska."}]
+                       + messages[-12:]}).encode()
+    try:
+        req = urllib.request.Request(OLLAMA + "/api/chat", data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=240) as r:
+            return json.loads(r.read())["message"]["content"], None
+    except Exception as e:
+        return None, f"AI:n svarade inte: {e}"
+
+
+PAGE = r"""<!doctype html><html lang="sv"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0b"><meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="apple-touch-icon" href="/logo.png"><title>xhu Mobil</title>
+<style>
+:root{--lime:#BFFF00;--bg:#0b0b0b;--card:#141414;--line:#262626;--mut:#9a9a9a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:#eee;font:16px/1.4 Inter,system-ui,-apple-system,sans-serif;padding:env(safe-area-inset-top) 14px 90px}
+header{display:flex;align-items:center;gap:10px;padding:14px 2px}
+header img{width:36px;height:36px}header b{letter-spacing:1px;font-size:17px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:10px 0}
+.row{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #1d1d1d}.row:last-child{border:0}
+.dot{width:10px;height:10px;border-radius:50%;flex:none}.grow{flex:1}.mut{color:var(--mut);font-size:13px}
+h2{font-size:13px;color:var(--mut);letter-spacing:1px;margin:18px 4px 4px;text-transform:uppercase}
+.sw{width:56px;height:32px;border-radius:16px;background:#2a2a2a;position:relative;flex:none;border:0}
+.sw::after{content:"";position:absolute;top:4px;left:4px;width:24px;height:24px;border-radius:50%;background:#777;transition:.2s}
+.sw.on{background:var(--lime)}.sw.on::after{left:28px;background:#0b0b0b}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.btn{background:var(--card);border:1px solid var(--line);color:#eee;border-radius:14px;padding:16px 10px;font:600 15px Inter,system-ui;text-align:center}
+.btn.p{background:var(--lime);color:#0b0b0b;border:0}.btn:active{transform:scale(.97)}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#0f0f0fee;border-top:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
+nav button{flex:1;background:none;border:0;color:var(--mut);font:600 13px Inter,system-ui;padding:8px}nav button.a{color:var(--lime)}
+.tab{display:none}.tab.a{display:block}
+a.file{display:flex;justify-content:space-between;color:#eee;text-decoration:none;padding:10px 0;border-bottom:1px solid #1d1d1d}
+#msgs{min-height:40vh}.m{padding:10px 12px;border-radius:14px;margin:8px 0;max-width:88%;white-space:pre-wrap}
+.m.u{background:#1b2400;margin-left:auto}.m.b{background:var(--card);border:1px solid var(--line)}
+.ask{display:flex;gap:8px;position:sticky;bottom:80px}.ask input{flex:1;background:#151515;border:1px solid var(--line);color:#eee;border-radius:14px;padding:14px;font-size:16px}
+#toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:var(--lime);color:#0b0b0b;padding:10px 16px;border-radius:12px;font-weight:700;display:none}
+</style></head><body>
+<header><img src="/logo.png" alt=""><b>XHU MOBIL</b><span class="grow"></span><span id="live" class="mut">…</span></header>
+<section id="t-status" class="tab a"><div class="card" id="status"></div>
+<h2>Snabbknappar</h2><div class="grid">
+<button class="btn p" onclick="act('mark')">✂ Markera klipp</button><button class="btn" onclick="act('gaming-mode')">🎮 Gaming Mode</button>
+<button class="btn" onclick="act('ai-start')">Starta AI</button><button class="btn" onclick="act('ai-stop')">Stäng av AI</button>
+<button class="btn" onclick="act('cs2-start')">Starta CS2-server</button><button class="btn" onclick="act('cs2-stop')">Stoppa CS2-server</button>
+<button class="btn" onclick="act('pt')">PT-pass på datorn</button><button class="btn" onclick="act('lock')">🔒 Lås datorn</button></div></section>
+<section id="t-switch" class="tab"><div class="card" id="switches"></div></section>
+<section id="t-clips" class="tab"><div id="clips"></div></section>
+<section id="t-ai" class="tab"><div id="msgs"></div><div class="ask"><input id="q" placeholder="Fråga xhu AI …" enterkeyhint="send"><button class="btn p" onclick="ask()">Skicka</button></div></section>
+<nav><button class="a" data-t="status">Status</button><button data-t="switch">Reglage</button><button data-t="clips">Klipp</button><button data-t="ai">xhu AI</button></nav>
+<div id="toast"></div>
+<script>
+const C={on:'#BFFF00',rec:'#FF4646',live:'#C878FF',wait:'#FFD60A',off:'#8a8a8a',warn:'#FF9632',none:'#4a4a4a'};
+const $=s=>document.querySelector(s);let hist=[];
+function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',2200)}
+async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});if(!r.ok)throw new Error(r.status);return r.json()}
+function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+async function load(){try{const d=await api('/api/status');$('#live').textContent='● ansluten';$('#live').style.color='#BFFF00';
+$('#status').innerHTML=(d.status||[]).map(r=>`<div class="row"><span class="dot" style="background:${C[r.state]||'#555'}"></span><b class="grow">${esc(r.name)}</b><span class="mut">${esc(r.text.split(' – ')[0])}</span></div>`).join('');
+$('#switches').innerHTML=Object.entries(d.toggles||{}).map(([k,v])=>`<div class="row"><div class="grow"><b>${esc(v.title)}</b><div class="mut">${esc(v.note||v.desc)}</div></div><button class="sw ${v.on?'on':''}" ${v.available?'':'disabled style="opacity:.35"'} onclick="tog('${k}',${!v.on})"></button></div>`).join('')}
+catch(e){$('#live').textContent='○ ingen kontakt';$('#live').style.color='#ff6b6b'}}
+async function tog(k,on){await api('/api/toggle',{name:k,on});toast(on?'På':'Av');load()}
+async function act(a){try{const r=await api('/api/action',{a});toast(r.ok?'Klart ✓':'Gick inte')}catch(e){toast('Gick inte')}setTimeout(load,800)}
+async function loadClips(){const d=await api('/api/clips');$('#clips').innerHTML=d.length?d.map(s=>`<h2>${esc(s.session)}</h2><div class="card">${s.files.map(f=>`<a class="file" href="/clip?f=${encodeURIComponent(f.path)}" download><span>${esc(f.name)}</span><span class="mut">${f.mb} MB ⬇</span></a>`).join('')}</div>`).join(''):'<div class="card mut">Inga klipp än. Spela in en match så hamnar höjdpunkterna här – färdiga att spara i mobilen och lägga upp.</div>'}
+async function ask(){const q=$('#q').value.trim();if(!q)return;$('#q').value='';hist.push({role:'user',content:q});draw();
+const r=await api('/api/chat',{messages:hist}).catch(()=>({error:'Ingen kontakt'}));hist.push({role:'assistant',content:r.reply||('⚠ '+r.error)});draw()}
+function draw(){$('#msgs').innerHTML=hist.map(m=>`<div class="m ${m.role=='user'?'u':'b'}">${esc(m.content)}</div>`).join('');scrollTo(0,document.body.scrollHeight)}
+$('#q').addEventListener('keydown',e=>{if(e.key==='Enter')ask()});
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button,.tab').forEach(x=>x.classList.remove('a'));b.classList.add('a');$('#t-'+b.dataset.t).classList.add('a');if(b.dataset.t=='clips')loadClips()});
+load();setInterval(load,4000);
+</script></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "xhu"
+
+    def log_message(self, *_):
+        pass
+
+    def authed(self):
+        tok = conf()["token"]
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if q.get("k", [""])[0] == tok:
+            return True
+        c = SimpleCookie(self.headers.get("Cookie", ""))
+        return "xhu" in c and secrets.compare_digest(c["xhu"].value, tok)
+
+    def send(self, code, body, ctype="application/json", extra=None):
+        data = body if isinstance(body, bytes) else (json.dumps(body, ensure_ascii=False) if ctype == "application/json" else body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith(("text", "application/json")) else ""))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/logo.png":
+            try:
+                return self.send(200, open(LOGO, "rb").read(), "image/png")
+            except OSError:
+                return self.send(404, b"", "text/plain")
+        if not self.authed():
+            return self.send(403, "<body style='background:#0b0b0b;color:#eee;font-family:sans-serif;padding:40px'>"
+                                  "<h2 style='color:#BFFF00'>xhu Mobil</h2>Skanna QR-koden i <b>xhu Mobil</b> på datorn.</body>",
+                             "text/html")
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if path == "/":
+            extra = {}
+            if "k" in q:
+                extra["Set-Cookie"] = f"xhu={conf()['token']}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Strict"
+            return self.send(200, PAGE, "text/html", extra)
+        if path == "/api/status":
+            return self.send(200, {"status": run_json(["/usr/bin/xhu-status", "--json"]) or [],
+                                   "toggles": {k: v for k, v in (run_json(["/usr/bin/xhu-toggle", "--json"]) or {}).items()
+                                               if k in TOGGLES}})
+        if path == "/api/clips":
+            return self.send(200, clips())
+        if path == "/clip":
+            base = os.path.realpath(os.path.join(record_dir(), "Klipp"))
+            p = os.path.realpath(os.path.join(base, q.get("f", [""])[0]))
+            if not p.startswith(base + os.sep) or not p.endswith(".mp4") or not os.path.isfile(p):
+                return self.send(404, {"error": "finns inte"})
+            size = os.path.getsize(p)
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{urllib.parse.quote(os.path.basename(p))}")
+            self.end_headers()
+            with open(p, "rb") as fh:
+                while chunk := fh.read(1 << 20):
+                    self.wfile.write(chunk)
+            return
+        self.send(404, {"error": "okänt"})
+
+    def do_POST(self):
+        if not self.authed():
+            return self.send(403, {"error": "ingen behörighet"})
+        try:
+            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0) or 0), 200_000)) or b"{}")
+        except ValueError:
+            return self.send(400, {"error": "fel data"})
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/toggle":
+            name = body.get("name")
+            if name not in TOGGLES:
+                return self.send(400, {"error": "okänt reglage"})
+            r = subprocess.run(["/usr/bin/xhu-toggle", name, "on" if body.get("on") else "off"],
+                               capture_output=True, text=True, timeout=60)
+            return self.send(200, {"ok": r.returncode == 0})
+        if path == "/api/action":
+            cmd = ACTIONS.get(body.get("a"))
+            if not cmd:
+                return self.send(400, {"error": "okänd åtgärd"})
+            try:
+                subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return self.send(200, {"ok": True})
+            except OSError:
+                return self.send(200, {"ok": False})
+        if path == "/api/chat":
+            msgs = [m for m in body.get("messages", []) if m.get("role") in ("user", "assistant")]
+            reply, err = ai_chat(msgs)
+            return self.send(200, {"reply": reply} if reply else {"error": err})
+        self.send(404, {"error": "okänt"})
+
+
+def serve():
+    conf()
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"xhu Mobil: {url()}", flush=True)
+    srv.serve_forever()
+
+
+def gui():
+    from PyQt6.QtCore import QRectF, Qt
+    from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QPixmap
+    from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+    def running():
+        return subprocess.run(["systemctl", "--user", "is-active", "xhu-remote.service"],
+                              capture_output=True, text=True).stdout.strip() == "active"
+
+    class QR(QWidget):
+        def __init__(self, text):
+            super().__init__()
+            self.setFixedSize(300, 300)
+            self.matrix = None
+            try:
+                import qrcode
+                q = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+                q.add_data(text)
+                q.make(fit=True)
+                self.matrix = q.get_matrix()
+            except Exception:
+                pass
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.fillRect(self.rect(), QColor("#ffffff"))
+            if not self.matrix:
+                p.setPen(QColor("#000"))
+                p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "QR saknas –\nskriv adressen nedan")
+                return
+            n = len(self.matrix)
+            s = self.width() / n
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#000000"))
+            for y, row in enumerate(self.matrix):
+                for x, v in enumerate(row):
+                    if v:
+                        p.drawRect(QRectF(x * s, y * s, s + 0.5, s + 0.5))
+            p.end()
+
+    class Win(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("xhu Mobil")
+            self.setFixedSize(520, 640)
+            self.setStyleSheet("""QWidget{background:#0b0b0b;color:#ececec;font-family:Inter,'Noto Sans',sans-serif;font-size:14px}
+                QLabel{background:transparent}QPushButton{background:#1c1c1c;border:1px solid #333;border-radius:10px;padding:10px 16px}
+                QPushButton#primary{background:#BFFF00;color:#0a0a0a;border:none;font-weight:700}""")
+            v = QVBoxLayout(self)
+            v.setContentsMargins(26, 20, 26, 20)
+            head = QHBoxLayout()
+            logo = QLabel()
+            pm = QPixmap(LOGO)
+            if not pm.isNull():
+                logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            head.addWidget(logo)
+            t = QLabel("XHU MOBIL")
+            t.setStyleSheet("font-size:16px;font-weight:800;letter-spacing:1px")
+            head.addWidget(t)
+            head.addStretch(1)
+            v.addLayout(head)
+            info = QLabel("Skanna med mobilkameran (samma wifi). Lägg sedan till sidan på hemskärmen – "
+                          "då fungerar den som en app.")
+            info.setWordWrap(True)
+            info.setStyleSheet("color:#a8a8a8;margin:6px 0 12px 0")
+            v.addWidget(info)
+            v.addWidget(QR(url()), 0, Qt.AlignmentFlag.AlignHCenter)
+            self.addr = QLabel(url())
+            self.addr.setWordWrap(True)
+            self.addr.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.addr.setStyleSheet("font-family:monospace;color:#BFFF00;margin-top:12px")
+            v.addWidget(self.addr)
+            v.addStretch(1)
+            self.state = QLabel()
+            self.state.setStyleSheet("color:#8a8a8a")
+            v.addWidget(self.state)
+            row = QHBoxLayout()
+            copy = QPushButton("Kopiera adressen")
+            copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(url()))
+            new = QPushButton("Ny kod")
+            new.setToolTip("Gör gamla länkar ogiltiga")
+            new.clicked.connect(self.new_token)
+            self.toggle_btn = QPushButton()
+            self.toggle_btn.setObjectName("primary")
+            self.toggle_btn.clicked.connect(self.toggle)
+            row.addWidget(copy)
+            row.addWidget(new)
+            row.addStretch(1)
+            row.addWidget(self.toggle_btn)
+            v.addLayout(row)
+            self.update_state()
+
+        def update_state(self):
+            on = running()
+            self.toggle_btn.setText("Stäng av" if on else "Slå på xhu Mobil")
+            self.state.setText("● xhu Mobil är på" if on else "○ xhu Mobil är av – slå på för att använda mobilen")
+
+        def toggle(self):
+            subprocess.run(["/usr/bin/xhu-toggle", "mobil", "off" if running() else "on"], capture_output=True)
+            self.update_state()
+
+        def new_token(self):
+            try:
+                os.remove(CONF)
+            except OSError:
+                pass
+            conf()
+            subprocess.run(["systemctl", "--user", "try-restart", "xhu-remote.service"], capture_output=True)
+            self.close()
+            subprocess.Popen([sys.argv[0]])
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    w = Win()
+    w.show()
+    return app, w
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["serve"]:
+        serve()
+    else:
+        app, w = gui()
+        sys.exit(app.exec())

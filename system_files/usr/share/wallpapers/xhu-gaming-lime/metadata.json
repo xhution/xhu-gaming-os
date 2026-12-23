@@ -1,0 +1,12 @@
+{
+ "KPlugin": {
+  "Id": "xhu-gaming-lime",
+  "Name": "xhu gaming – Lime",
+  "Authors": [
+   {
+    "Name": "xhu gaming OS"
+   }
+  ],
+  "License": "CC-BY-SA-4.0"
+ }
+}

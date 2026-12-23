@@ -5,7 +5,7 @@
   xhu-toggle --json               för xhu Portal
   xhu-toggle NAMN on|off|toggle   ändrar ett reglage
 
-Namn: spelvakt, inspelning, autoklipp, ai-paus, ai, pt, coach, gaming-mode, autologin
+Namn: spelvakt, inspelning, autoklipp, ai-paus, ai, pt, coach, gaming-mode, mobil, autologin
 """
 import json
 import os
@@ -24,6 +24,7 @@ SWITCHES = [
     ("ai", "Lokal AI", "Ollama och xhu AI-chatt."),
     ("pt", "PT-läge", "Påminner om paus, vatten och rörlighet medan du spelar – aldrig mitt i en CS2-runda."),
     ("coach", "xhu Coach", "Analyserar varje CS2-match och ger tre tips till nästa."),    ("gaming-mode", "Starta i Gaming Mode", "Öppnar Steam i konsolläge direkt när du loggar in – spela med handkontrollen."),
+    ("mobil", "xhu Mobil", "Styr datorn, se status och hämta klipp från mobilen. Öppna xhu Mobil i menyn för QR-koden."),
     ("autologin", "Logga in automatiskt", "Datorn startar rakt in utan lösenord. Bra ihop med Gaming Mode, men vem som helst vid datorn kommer då in."),
 ]
 FEATURES = os.path.expanduser("~/.config/xhu/features.conf")
@@ -128,6 +129,7 @@ def state():
                             timeout=5).stdout.strip() == "on"
     except (OSError, subprocess.SubprocessError):
         al = False
+    st["mobil"] = {"on": unit_on("xhu-remote.service"), "available": True, "note": ""}
     st["autologin"] = {"on": al, "available": os.path.exists("/usr/libexec/xhu-autologin"), "note": ""}
     for key, title, desc in SWITCHES:
         st[key].update(title=title, desc=desc)
@@ -161,6 +163,9 @@ def apply(name, on):
         set_feature("XHU_COACH", "yes" if on else "no")
         if on:
             service("xhu-clipd.service", True)
+    elif name == "mobil":
+        systemctl("unmask", "xhu-remote.service")
+        systemctl("enable" if on else "disable", "--now", "xhu-remote.service")
     elif name == "gaming-mode":
         set_feature("XHU_GAMING_MODE_LOGIN", "yes" if on else "no")
     elif name == "autologin":

@@ -1,0 +1,8 @@
+[Sound Theme]
+Name=xhu gaming OS
+Comment=Ljud för xhu gaming OS
+Inherits=freedesktop
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

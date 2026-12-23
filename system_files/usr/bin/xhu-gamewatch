@@ -95,7 +95,9 @@ start_capture() {
     echo "$T0" > "$STATE_DIR/capture.since"
     if [ "$XHU_CAPTURE_MODE" = "record" ]; then echo "$out" > "$STATE_DIR/capture.target"
     else echo "${XHU_STREAM_PLATFORM:-egen server}" > "$STATE_DIR/capture.target"; fi
-    log "$MSG"; notify "● $MSG" "Stoppas automatiskt när spelet stängs." xhu-capture
+    log "$MSG"
+    /usr/bin/xhu-theme play xhu-record-start >/dev/null 2>&1 &
+    notify "● $MSG" "Stoppas automatiskt när spelet stängs." xhu-capture
   else
     rm -f "$STATE_DIR/capture.pid"
     notify "Inspelningen kunde inte starta" "Se $STATE_DIR/capture.log" xhu-capture
@@ -110,6 +112,7 @@ stop_capture() {
   since=$(cat "$STATE_DIR/capture.since" 2>/dev/null)
   mode=$(cat "$STATE_DIR/capture.mode" 2>/dev/null)
   rm -f "$STATE_DIR/capture.pid" "$STATE_DIR"/capture.{mode,since,target}
+  /usr/bin/xhu-theme play xhu-record-stop >/dev/null 2>&1 &
   if kill -0 "$pid" 2>/dev/null; then
     kill -INT "$pid"   # gpu-screen-recorder sparar filen vid SIGINT
     for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done

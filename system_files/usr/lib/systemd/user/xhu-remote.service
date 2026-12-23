@@ -1,0 +1,11 @@
+[Unit]
+Description=xhu Mobil – styr xhu gaming OS från mobilen
+After=graphical-session.target network-online.target
+
+[Service]
+ExecStart=/usr/bin/xhu-remote serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=xhu inloggningsljud
+Exec=sh -c 'sleep 1; /usr/bin/xhu-theme play desktop-login'
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-autostart-phase=2

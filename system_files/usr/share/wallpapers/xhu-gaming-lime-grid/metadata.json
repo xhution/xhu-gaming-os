@@ -1,0 +1,12 @@
+{
+ "KPlugin": {
+  "Id": "xhu-gaming-lime-grid",
+  "Name": "xhu gaming – Lime (rutnät)",
+  "Authors": [
+   {
+    "Name": "xhu gaming OS"
+   }
+  ],
+  "License": "CC-BY-SA-4.0"
+ }
+}

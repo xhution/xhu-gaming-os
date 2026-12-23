@@ -74,10 +74,11 @@ HELP
 }
 
 # --- Prompt i xhu-färger + delad historik mellan flikar
+XHU_ACC="$(cat "$HOME/.config/xhu/accent" 2>/dev/null)"; XHU_ACC="${XHU_ACC:-191;255;0}"
 __xhu_prompt() {
   local s=$?
   history -a; history -n
-  local G='\[\e[38;2;191;255;0m\]' W='\[\e[1;97m\]' D='\[\e[38;2;140;140;140m\]' R='\[\e[38;2;255;85;85m\]' N='\[\e[0m\]'
+  local G="\[\e[38;2;${XHU_ACC}m\]" W='\[\e[1;97m\]' D='\[\e[38;2;140;140;140m\]' R='\[\e[38;2;255;85;85m\]' N='\[\e[0m\]'
   local box="" err=""
   [ -f /run/.containerenv ] && box=" ${D}[box]${N}"
   local arrow="${G}❯${N}"

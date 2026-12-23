@@ -264,6 +264,7 @@ SWITCHES = [
     ("ai", "Lokal AI", "Ollama och xhu AI-chatt – stäng av för att frigöra grafikkortet."),
     ("pt", "PT-läge", "Påminner om paus, vatten och rörlighet medan du spelar – aldrig mitt i en CS2-runda."),
     ("coach", "xhu Coach", "Analyserar varje CS2-match och ger tre konkreta tips till nästa."),    ("gaming-mode", "Starta i Gaming Mode", "Öppnar Steam i konsolläge direkt när du loggar in – spela med handkontrollen."),
+    ("mobil", "xhu Mobil", "Styr datorn, se status och hämta klipp från mobilen. Öppna xhu Mobil i menyn för QR-koden."),
     ("autologin", "Logga in automatiskt", "Datorn startar rakt in utan lösenord. Bra ihop med Gaming Mode, men vem som helst vid datorn kommer då in."),
 ]
 

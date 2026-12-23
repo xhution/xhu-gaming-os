@@ -108,7 +108,7 @@ def notify(title, body, actions=(), critical=False, timeout_ms=15000):
 
 
 def chime():
-    for snd in ("/usr/share/sounds/freedesktop/stereo/bell.oga", "/usr/share/sounds/freedesktop/stereo/message.oga"):
+    for snd in ("/usr/share/sounds/xhu/stereo/bell.oga", "/usr/share/sounds/freedesktop/stereo/bell.oga", "/usr/share/sounds/freedesktop/stereo/message.oga"):
         if os.path.exists(snd):
             subprocess.Popen(["pw-play", "--volume", "0.4", snd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return

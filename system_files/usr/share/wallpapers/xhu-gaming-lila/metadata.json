@@ -1,0 +1,12 @@
+{
+ "KPlugin": {
+  "Id": "xhu-gaming-lila",
+  "Name": "xhu gaming – Lila",
+  "Authors": [
+   {
+    "Name": "xhu gaming OS"
+   }
+  ],
+  "License": "CC-BY-SA-4.0"
+ }
+}

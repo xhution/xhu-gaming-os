@@ -1,0 +1,12 @@
+{
+ "KPlugin": {
+  "Id": "xhu-gaming-orange",
+  "Name": "xhu gaming – Orange",
+  "Authors": [
+   {
+    "Name": "xhu gaming OS"
+   }
+  ],
+  "License": "CC-BY-SA-4.0"
+ }
+}

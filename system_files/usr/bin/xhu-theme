@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""xhu Tema – välj färg, bakgrund och ljud för xhu gaming OS.
+
+  xhu-theme                 öppnar temaväljaren
+  xhu-theme apply FÄRG      lime, rod, cyan, lila eller orange
+  xhu-theme sounds on|off
+"""
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+FEATURES = os.path.join(HOME, ".config/xhu/features.conf")
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+WALL = "/usr/share/wallpapers"
+THEMES = {  # nyckel: (namn, rgb, färgschema, konsole-schema, terminal-logga)
+    "lime": ("Lime", (191, 255, 0), "XhuGaming", "XhuGaming", "terminal-logo.png"),
+    "rod": ("Röd", (255, 46, 77), "XhuGamingRod", "XhuGamingRod", "terminal-logo-rod.png"),
+    "cyan": ("Cyan", (0, 229, 255), "XhuGamingCyan", "XhuGamingCyan", "terminal-logo-cyan.png"),
+    "lila": ("Lila", (178, 102, 255), "XhuGamingLila", "XhuGamingLila", "terminal-logo-lila.png"),
+    "orange": ("Orange", (255, 138, 0), "XhuGamingOrange", "XhuGamingOrange", "terminal-logo-orange.png"),
+}
+
+
+def feature(key, default):
+    try:
+        for line in open(FEATURES, encoding="utf-8"):
+            if line.startswith(key + "="):
+                v = shlex.split(line.split("=", 1)[1])
+                return v[0] if v else default
+    except (OSError, ValueError):
+        pass
+    return default
+
+
+def set_feature(key, value):
+    lines, found = [], False
+    try:
+        lines = open(FEATURES, encoding="utf-8").read().splitlines()
+    except OSError:
+        pass
+    out = []
+    for l in lines:
+        if l.startswith(key + "="):
+            out.append(f"{key}={shlex.quote(value)}")
+            found = True
+        else:
+            out.append(l)
+    if not found:
+        out.append(f"{key}={shlex.quote(value)}")
+    os.makedirs(os.path.dirname(FEATURES), exist_ok=True)
+    open(FEATURES, "w", encoding="utf-8").write("\n".join(out) + "\n")
+
+
+def kw(*args):
+    exe = shutil.which("kwriteconfig6") or shutil.which("kwriteconfig5")
+    if exe:
+        subprocess.run([exe, *args], capture_output=True)
+
+
+def wallpaper_for(key, grid=False):
+    pkg = f"xhu-gaming-{key}" + ("-grid" if grid else "")
+    for size in ("3840x2160", "2560x1440", "1920x1080"):
+        p = os.path.join(WALL, pkg, "contents/images", f"{size}.jpg")
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def apply(key, grid=False, wallpaper=True):
+    name, rgb, scheme, konsole, tlogo = THEMES[key]
+    subprocess.run(["plasma-apply-colorscheme", scheme], capture_output=True)
+    if wallpaper:
+        wp = wallpaper_for(key, grid)
+        if wp:
+            subprocess.run(["plasma-apply-wallpaperimage", wp], capture_output=True)
+            kw("--file", "kscreenlockerrc", "--group", "Greeter", "--group", "Wallpaper", "--group",
+               "org.kde.image", "--group", "General", "--key", "Image", "file://" + wp)
+    # terminalen: egen kopia av xhu-profilen med rätt färgschema
+    prof_dir = os.path.join(HOME, ".local/share/konsole")
+    os.makedirs(prof_dir, exist_ok=True)
+    try:
+        src = open("/usr/share/konsole/xhu.profile", encoding="utf-8").read()
+    except OSError:
+        src = "[Appearance]\nColorScheme=XhuGaming\n[General]\nName=xhu\nParent=FALLBACK/\n"
+    import re
+    src = re.sub(r"(?m)^ColorScheme=.*$", f"ColorScheme={konsole}", src)
+    src = re.sub(r"(?m)^CustomCursorColor=.*$", "CustomCursorColor=" + ",".join(map(str, rgb)), src)
+    open(os.path.join(prof_dir, "xhu.profile"), "w", encoding="utf-8").write(src)
+    # promptens färg
+    os.makedirs(os.path.join(HOME, ".config/xhu"), exist_ok=True)
+    open(os.path.join(HOME, ".config/xhu/accent"), "w").write(";".join(map(str, rgb)) + "\n")
+    set_feature("XHU_THEME", key + ("-grid" if grid else ""))
+    return name
+
+
+def sounds(on):
+    kw("--file", "kdeglobals", "--group", "Sounds", "--key", "Theme", "xhu" if on else "ocean")
+    set_feature("XHU_SOUNDS", "yes" if on else "no")
+    if on:
+        play("complete")
+
+
+def play(name):
+    if feature("XHU_SOUNDS", "yes") != "yes":
+        return
+    p = f"/usr/share/sounds/xhu/stereo/{name}.oga"
+    if os.path.exists(p):
+        subprocess.Popen(["pw-play", "--volume", "0.6", p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def gui():
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QPixmap
+    from PyQt6.QtWidgets import (QApplication, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+                                 QVBoxLayout, QWidget)
+    cur = feature("XHU_THEME", "lime")
+
+    class Win(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("xhu Tema")
+            self.setFixedSize(980, 640)
+            self.setStyleSheet("""
+                QWidget { background:#0b0b0b; color:#ececec; font-family: Inter, 'Noto Sans', sans-serif; font-size:14px; }
+                QLabel, QCheckBox { background: transparent; }
+                QPushButton { background:#141414; border:2px solid #262626; border-radius:14px; padding:8px; }
+                QPushButton:hover { border-color:#555; }
+                QCheckBox::indicator { width:20px; height:20px; border-radius:6px; border:1px solid #444; background:#151515; }
+                QCheckBox::indicator:checked { background:#BFFF00; border-color:#BFFF00; }""")
+            v = QVBoxLayout(self)
+            v.setContentsMargins(24, 18, 24, 18)
+            head = QHBoxLayout()
+            logo = QLabel()
+            pm = QPixmap(LOGO)
+            if not pm.isNull():
+                logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            head.addWidget(logo)
+            t = QLabel("XHU TEMA")
+            t.setStyleSheet("font-size:16px; font-weight:800; letter-spacing:1px;")
+            head.addWidget(t)
+            head.addStretch(1)
+            v.addLayout(head)
+            sub = QLabel("Välj färg – skrivbordet, menyerna, terminalen och bakgrunden byter direkt.")
+            sub.setStyleSheet("color:#a8a8a8; margin:6px 0 10px 0;")
+            v.addWidget(sub)
+            g = QGridLayout()
+            g.setSpacing(14)
+            self.btns = {}
+            items = [("lime", False), ("lime", True), ("rod", False), ("cyan", False), ("lila", False), ("orange", False)]
+            for i, (key, grid) in enumerate(items):
+                name, rgb, *_ = THEMES[key]
+                b = QPushButton()
+                b.setFixedSize(296, 196)
+                lay = QVBoxLayout(b)
+                lay.setContentsMargins(8, 8, 8, 8)
+                img = QLabel()
+                shot = os.path.join(WALL, f"xhu-gaming-{key}{'-grid' if grid else ''}", "contents/screenshot.jpg")
+                pmx = QPixmap(shot)
+                if not pmx.isNull():
+                    img.setPixmap(pmx.scaled(276, 150, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                             Qt.TransformationMode.SmoothTransformation))
+                img.setFixedHeight(150)
+                lay.addWidget(img)
+                hex_ = "#%02X%02X%02X" % rgb
+                cap = QLabel(f"<span style='color:{hex_}'>●</span>&nbsp; {name}{' – rutnät' if grid else ''}")
+                lay.addWidget(cap)
+                tag = key + ("-grid" if grid else "")
+                b.clicked.connect(lambda _, k=key, gr=grid, tg=tag: self.choose(k, gr, tg))
+                self.btns[tag] = (b, hex_)
+                g.addWidget(b, i // 3, i % 3)
+            v.addLayout(g)
+            v.addStretch(1)
+            row = QHBoxLayout()
+            self.snd = QCheckBox("xhu-ljud (inloggning, notiser, inspelning och klipp)")
+            self.snd.setChecked(feature("XHU_SOUNDS", "yes") == "yes")
+            self.snd.toggled.connect(sounds)
+            self.state = QLabel("")
+            self.state.setStyleSheet("color:#8a8a8a;")
+            row.addWidget(self.snd)
+            row.addStretch(1)
+            row.addWidget(self.state)
+            v.addLayout(row)
+            self.mark(cur)
+
+        def mark(self, tag):
+            for t, (b, hex_) in self.btns.items():
+                b.setStyleSheet(f"QPushButton {{ border-color: {hex_ if t == tag else '#262626'}; }}")
+
+        def choose(self, key, grid, tag):
+            name = apply(key, grid)
+            self.mark(tag)
+            self.state.setText(f"{name} är valt. Öppna en ny terminal för att se den nya färgen där.")
+            play("complete")
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    w = Win()
+    w.show()
+    return app, w
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["apply"] and len(a) > 1:
+        key = a[1].replace("-grid", "")
+        if key not in THEMES:
+            sys.exit("Färger: " + ", ".join(THEMES))
+        print(apply(key, a[1].endswith("-grid")))
+    elif a[:1] == ["sounds"] and len(a) > 1:
+        sounds(a[1] == "on")
+    elif a[:1] == ["play"] and len(a) > 1:
+        play(a[1])
+    else:
+        app, w = gui()
+        sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
