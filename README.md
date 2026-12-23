@@ -50,6 +50,25 @@ Du får då Ollama + en färdig AI-chatt (**xhu AI**, http://localhost:3000), an
 - **Starta AI / Stäng av AI** finns som knappar på skrivbordet (`ujust xhu-ai-start`, `ujust xhu-ai-stop`).
 - Logg: `ujust xhu-gamewatch-log`
 
+## Autoklipp
+
+När du spelar in klipper xhu gaming OS ut höjdpunkterna automatiskt när spelet är slut.
+Klippen hamnar i `<inspelningsmappen>/Klipp/<session>/`.
+
+- **CS2:** varje kill blir ett klipp (10 s före, 5 s efter). Kills nära varandra slås ihop, och 2K/3K/4K/ACE får högst prioritet. xhu lägger själv in CS2:s Game State Integration-fil. Starta om CS2 en gång efter första inloggningen.
+- **Andra spel:** de mest intensiva ögonblicken hittas i ljudet (skott, explosioner).
+- **Meta+Alt+K** markerar ett eget klipp mitt i spelet.
+- **Montage.mp4:** de bästa klippen i ordning.
+- **Stående (TikTok, Instagram, Shorts):** de tre bästa klippen i 9:16 plus en färdig beskrivning med hashtags. TikTok och Instagram tillåter inte att man laddar upp automatiskt utan godkänd app, så de här klippen laddar du upp själv.
+- **YouTube:** montaget laddas upp automatiskt när du har kopplat ditt konto:
+  1. Gå till [Google Cloud Console](https://console.cloud.google.com/), skapa ett projekt och slå på **YouTube Data API v3**.
+  2. Under *Google Auth Platform*: lägg till dig själv som testanvändare och skapa ett **OAuth-klient-ID** av typen **Skrivbordsapp**. Ladda ner JSON-filen.
+  3. Öppna *Inspelning & streaming* → steg 3 → **Koppla YouTube…** och välj filen (eller kör `xhu-youtube login fil.json`).
+
+  Google gör videor från egna, ogranskade API-projekt **privata**. Du gör dem offentliga i YouTube Studio. Inloggningen för en app i testläge gäller i 7 dagar, sedan kopplar du igen.
+
+Status under spelet visas med `status` i terminalen och i xhu Portal.
+
 ## xhu Updater
 Uppdatera systemet, Flatpak-program och Distrobox-behållare med **xhu Updater** i menyn (eller `ujust xhu-update`). Bazzites egen uppdaterare är dold. Automatiska uppdateringar i bakgrunden fungerar som förut.
 

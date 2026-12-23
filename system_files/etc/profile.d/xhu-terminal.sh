@@ -65,6 +65,7 @@ ${W}xhu-kommandon${N}
   ${G}ai-start${N}    starta lokal AI      ${G}ai-stop${N}     stäng av AI
   ${G}inspelning${N}  inspelning/stream    ${G}spellogg${N}    följ spelvakten
   ${G}status${N}      live-status (AI, spelvakt, inspelning)
+  ${G}Meta+Alt+K${N}  markera ett eget klipp mitt i spelet
   ${G}ll / la${N}     lista filer          ${G}mkcd namn${N}   skapa mapp och gå in
   ${D}Skriv bara ett mappnamn för att gå in i den.${N}
 

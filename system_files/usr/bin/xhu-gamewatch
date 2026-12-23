@@ -22,6 +22,7 @@ load_conf() {
   XHU_STREAM_URL="" XHU_STREAM_KEY="" XHU_CODEC=h264 XHU_RES=original XHU_FPS=60
   XHU_QUALITY=very_high XHU_STREAM_BITRATE=6000 XHU_MIC=no
   XHU_AI_STOP_ON_GAME=yes XHU_AI_RESTART_AFTER_GAME=no XHU_GAME_PATTERNS=""
+  XHU_AUTOCLIP=yes XHU_CLIP_MONTAGE=yes XHU_CLIP_VERTICAL=yes XHU_CLIP_YOUTUBE=no
   # shellcheck disable=SC1090
   [ -f "$CONF" ] && . "$CONF"
 }
@@ -75,12 +76,15 @@ start_capture() {
     ARGS+=(-c flv -ac aac -bm cbr -q "$XHU_STREAM_BITRATE" -o "$out")
     MSG="Streamar: $name"
   fi
+  : > "$STATE_DIR/events.jsonl"          # nya händelser för autoklipp
+  T0=$(date +%s.%N)
   gpu-screen-recorder "${ARGS[@]}" >"$STATE_DIR/capture.log" 2>&1 &
   echo $! > "$STATE_DIR/capture.pid"
   sleep 2
   if ! kill -0 "$(cat "$STATE_DIR/capture.pid")" 2>/dev/null; then
     # Ingen hårdvarukodning (t.ex. i en virtuell maskin) – prova med processorn
     if [ "$XHU_CAPTURE_MODE" = "record" ]; then
+      T0=$(date +%s.%N)
       gpu-screen-recorder "${ARGS[@]}" -encoder cpu >"$STATE_DIR/capture.log" 2>&1 &
       echo $! > "$STATE_DIR/capture.pid"; sleep 2
     fi
@@ -88,7 +92,7 @@ start_capture() {
   if kill -0 "$(cat "$STATE_DIR/capture.pid")" 2>/dev/null; then
     # Status för xhu-status / xhu Portal
     echo "$XHU_CAPTURE_MODE" > "$STATE_DIR/capture.mode"
-    date +%s > "$STATE_DIR/capture.since"
+    echo "$T0" > "$STATE_DIR/capture.since"
     if [ "$XHU_CAPTURE_MODE" = "record" ]; then echo "$out" > "$STATE_DIR/capture.target"
     else echo "${XHU_STREAM_PLATFORM:-egen server}" > "$STATE_DIR/capture.target"; fi
     log "$MSG"; notify "● $MSG" "Stoppas automatiskt när spelet stängs." xhu-capture
@@ -99,19 +103,35 @@ start_capture() {
 }
 
 stop_capture() {
-  local pid
+  local pid file since mode
   [ -f "$STATE_DIR/capture.pid" ] || return
-  pid=$(cat "$STATE_DIR/capture.pid"); rm -f "$STATE_DIR/capture.pid" "$STATE_DIR"/capture.{mode,since,target}
+  pid=$(cat "$STATE_DIR/capture.pid")
+  file=$(cat "$STATE_DIR/capture.target" 2>/dev/null)
+  since=$(cat "$STATE_DIR/capture.since" 2>/dev/null)
+  mode=$(cat "$STATE_DIR/capture.mode" 2>/dev/null)
+  rm -f "$STATE_DIR/capture.pid" "$STATE_DIR"/capture.{mode,since,target}
   if kill -0 "$pid" 2>/dev/null; then
     kill -INT "$pid"   # gpu-screen-recorder sparar filen vid SIGINT
     for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
     kill -0 "$pid" 2>/dev/null && kill -TERM "$pid" 2>/dev/null
-    if [ "$XHU_CAPTURE_MODE" = "record" ]; then
+    if [ "$mode" = "record" ] && [ "$XHU_AUTOCLIP" = "yes" ] && [ -f "$file" ]; then
+      autoclip "$file" "$since"
+    elif [ "$XHU_CAPTURE_MODE" = "record" ]; then
       notify "Inspelningen är sparad" "I $XHU_RECORD_DIR" xhu-capture
     else
       notify "Streamen är avslutad" "" xhu-capture
     fi
   fi
+}
+
+# Klipper ut frags/höjdpunkter i bakgrunden när spelet är slut
+autoclip() {
+  local file="$1" since="$2" ev
+  ev="$STATE_DIR/events-$(date +%s).jsonl"
+  mv -f "$STATE_DIR/events.jsonl" "$ev" 2>/dev/null || : > "$ev"
+  notify "Inspelningen är sparad" "Klipper ut höjdpunkterna nu – du får ett meddelande när de är klara." xhu-capture
+  setsid nohup nice -n 10 /usr/bin/xhu-clip-session "$file" "$ev" "$since" "$CURRENT_NAME" \
+    >>"$STATE_DIR/clip.log" 2>&1 < /dev/null &
 }
 
 game_started() {

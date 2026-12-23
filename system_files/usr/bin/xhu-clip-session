@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""xhu gaming OS – klipper ut höjdpunkter ur en inspelad spelsession.
+
+  xhu-clip-session VIDEO [HÄNDELSER.jsonl] [STARTTID] [SPELNAMN]
+
+* CS2: varje kill (från xhu-clipd) blir ett klipp. Multikills och aces väger tyngst.
+* Andra spel: de mest intensiva ögonblicken hittas i ljudet.
+* Egna markeringar (Meta+Alt+K) blir alltid klipp.
+
+Resultat i <inspelningsmappen>/Klipp/<session>/:
+  01_….mp4 …       ett klipp per höjdpunkt
+  Montage.mp4      de bästa klippen i ordning (om valt)
+  Stående/         9:16-versioner för TikTok, Instagram och Shorts (om valt)
+Montaget laddas upp till YouTube om det är valt och du är inloggad (xhu-youtube login).
+"""
+import json
+import os
+import re
+import shlex
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+CONF = os.path.expanduser("~/.config/xhu/capture.conf")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xhu-gamewatch")
+STATUS = os.path.join(RUN, "clipping")
+
+
+def log(msg):
+    print(f"[xhu-clip] {msg}", flush=True)
+
+
+def conf():
+    vals = {}
+    try:
+        for line in open(CONF, encoding="utf-8"):
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, _, v = line.strip().partition("=")
+                try:
+                    p = shlex.split(v)
+                    vals[k] = p[0] if p else ""
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return vals
+
+
+def notify(title, body, folder=None):
+    log(f"{title} – {body}")
+    cmd = ["notify-send", "-a", "xhu gaming OS", "-i", "xhu-capture", title, body]
+    if folder and shutil.which("notify-send"):
+        cmd[1:1] = ["-A", "open=Öppna mappen"]
+        try:
+            # Väntar i bakgrunden på att du klickar – blockerar inte klippningen
+            subprocess.Popen(["bash", "-c", f'[ "$({shlex.join(cmd)})" = open ] && xdg-open {shlex.quote(folder)}'],
+                             start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except OSError:
+            cmd = [c for c in cmd if c not in ("-A", "open=Öppna mappen")]
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def set_status(text):
+    os.makedirs(RUN, exist_ok=True)
+    if text:
+        with open(STATUS, "w") as fh:
+            fh.write(text)
+    elif os.path.exists(STATUS):
+        os.remove(STATUS)
+
+
+def duration(video):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video],
+                         capture_output=True, text=True).stdout.strip()
+    try:
+        return float(out)
+    except ValueError:
+        return 0.0
+
+
+def has_audio(video):
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                          "-of", "csv=p=0", video], capture_output=True, text=True).stdout.strip()
+    return bool(out)
+
+
+# ---------- höjdpunkter ----------
+
+def load_events(path, start, length):
+    events = []
+    if not path or not os.path.exists(path):
+        return events
+    for line in open(path, encoding="utf-8"):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        off = float(ev.get("t", 0)) - start
+        if 0 <= off <= length + 2:
+            ev["off"] = min(off, length)
+            events.append(ev)
+    return events
+
+
+def score(ev):
+    if ev["type"] == "manual":
+        return 4.0, "Markerat"
+    if ev["type"] == "kill":
+        rk = int(ev.get("round_kills", 1))
+        s = 1.0 + (0.5 if ev.get("headshot") else 0)
+        name = "Kill" + (" (HS)" if ev.get("headshot") else "")
+        if rk >= 5:
+            s, name = s + 6, "ACE"
+        elif rk == 4:
+            s, name = s + 3.5, "4K"
+        elif rk == 3:
+            s, name = s + 2, "3K"
+        elif rk == 2:
+            s, name = s + 0.7, "2K"
+        return s, name
+    return 1.0, "Höjdpunkt"
+
+
+def audio_highlights(video, length, max_n):
+    """Hittar de mest intensiva ögonblicken (skott, explosioner, jubel) i ljudet."""
+    if not has_audio(video):
+        return []
+    log("letar höjdpunkter i ljudet …")
+    proc = subprocess.run(["nice", "-n", "10", "ffmpeg", "-hide_banner", "-nostats", "-v", "verbose", "-vn", "-i", video,
+                           "-af", "ebur128=framelog=verbose", "-f", "null", "-"],
+                          capture_output=True, text=True, errors="ignore")
+    per_sec = {}
+    for m in re.finditer(r"t:\s*([\d.]+)\s+.*?M:\s*(-?[\d.]+|-inf)", proc.stderr):
+        if m.group(2) == "-inf":
+            continue
+        sec = int(float(m.group(1)))
+        val = float(m.group(2))
+        if val > per_sec.get(sec, -200):
+            per_sec[sec] = val
+    if len(per_sec) < 30:
+        return []
+    values = list(per_sec.values())
+    base = statistics.median(values)
+    loud = sorted(((v, s) for s, v in per_sec.items() if v >= base + 8 and v > -40), reverse=True)
+    picked = []
+    for v, s in loud:
+        if all(abs(s - p) >= 20 for _, p in picked):
+            picked.append((v, s))
+        if len(picked) >= max_n:
+            break
+    return [{"type": "audio", "off": float(s), "loud": v - base} for v, s in sorted(picked, key=lambda x: x[1])]
+
+
+def make_windows(events, before, after, length):
+    wins = []
+    for ev in sorted(events, key=lambda e: e["off"]):
+        s, name = score(ev)
+        if ev["type"] == "audio":
+            s = 1.0 + ev.get("loud", 0) / 10
+        a, b = max(0.0, ev["off"] - before), min(length, ev["off"] + after)
+        if wins and a <= wins[-1]["end"]:
+            w = wins[-1]
+            w["end"] = max(w["end"], b)
+            w["score"] += s
+            w["names"].append(name)
+        else:
+            wins.append({"start": a, "end": b, "score": s, "names": [name]})
+    for w in wins:
+        names = w["names"]
+        kills = sum(1 for n in names if n.startswith("Kill") or n in ("2K", "3K", "4K", "ACE"))
+        best = next((n for n in ("ACE", "4K", "3K", "2K") if n in names), None)
+        if best:
+            w["label"] = best
+        elif kills > 1:
+            w["label"] = f"{kills} kills"
+        else:
+            w["label"] = names[0]
+    return wins
+
+
+# ---------- video ----------
+
+def cut(video, start, end, out):
+    cmd = ["nice", "-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start:.2f}",
+           "-i", video, "-t", f"{end - start:.2f}", "-map", "0", "-c", "copy",
+           "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", out]
+    return subprocess.run(cmd).returncode == 0 and os.path.exists(out)
+
+
+def concat(clips, out):
+    lst = out + ".txt"
+    with open(lst, "w") as fh:
+        for c in clips:
+            fh.write(f"file '{c.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n")
+    ok = subprocess.run(["nice", "-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat",
+                         "-safe", "0", "-fflags", "+genpts", "-i", lst, "-c", "copy", "-movflags", "+faststart",
+                         out]).returncode == 0
+    os.remove(lst)
+    return ok and os.path.exists(out)
+
+
+def h264_encoder():
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    for enc, args in (("libx264", ["-preset", "veryfast", "-crf", "20"]),
+                      ("h264_nvenc", ["-preset", "p5", "-cq", "21"]),
+                      ("libopenh264", ["-b:v", "8M"])):
+        if re.search(rf"\b{enc}\b", out):
+            return enc, args
+    return "mpeg4", ["-q:v", "3"]
+
+
+def vertical(clip, out):
+    enc, args = h264_encoder()
+    vf = "crop='min(iw,ih*9/16)':ih,scale=1080:1920:flags=lanczos,setsar=1"
+    cmd = ["nice", "-n", "10", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", clip, "-vf", vf,
+           "-c:v", enc, *args, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", out]
+    return subprocess.run(cmd).returncode == 0 and os.path.exists(out)
+
+
+def safe(text):
+    return re.sub(r"[^A-Za-z0-9åäöÅÄÖ _.-]+", "", text).strip().replace(" ", "_") or "klipp"
+
+
+# ---------- huvudflöde ----------
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 1
+    video = os.path.abspath(sys.argv[1])
+    events_path = sys.argv[2] if len(sys.argv) > 2 else ""
+    try:
+        start = float(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else os.path.getmtime(video) - duration(video)
+    except (ValueError, OSError):
+        start = 0.0
+    game = sys.argv[4] if len(sys.argv) > 4 else "Spel"
+    c = conf()
+    before = float(c.get("XHU_CLIP_BEFORE", "10") or 10)
+    after = float(c.get("XHU_CLIP_AFTER", "5") or 5)
+    want_montage = c.get("XHU_CLIP_MONTAGE", "yes") == "yes"
+    want_vertical = c.get("XHU_CLIP_VERTICAL", "yes") == "yes"
+    want_youtube = c.get("XHU_CLIP_YOUTUBE", "no") == "yes"
+
+    if not shutil.which("ffmpeg"):
+        notify("Autoklipp", "ffmpeg saknas – klippen kunde inte göras.")
+        return 1
+    for _ in range(30):                     # vänta tills filen är färdigskriven
+        if duration(video) > 0:
+            break
+        time.sleep(1)
+    length = duration(video)
+    if length < 5:
+        log("för kort inspelning")
+        return 0
+
+    set_status(f"Klipper {game} …")
+    try:
+        events = load_events(events_path, start, length)
+        kills = [e for e in events if e["type"] == "kill"]
+        if not kills:
+            events += audio_highlights(video, length, max(3, min(12, int(length // 240) + 3)))
+        if not events:
+            notify("Inga höjdpunkter hittades", f"{game}: inget att klippa den här gången.")
+            return 0
+
+        wins = make_windows(events, before, after, length)
+        base = os.path.splitext(os.path.basename(video))[0]
+        out_dir = os.path.join(os.path.dirname(video), "Klipp", base)
+        os.makedirs(out_dir, exist_ok=True)
+        if events_path and os.path.exists(events_path):
+            shutil.copy(events_path, os.path.join(out_dir, ".händelser.jsonl"))
+
+        clips = []
+        for i, w in enumerate(wins, 1):
+            out = os.path.join(out_dir, f"{i:02d}_{safe(w['label'])}.mp4")
+            set_status(f"Klipper {game} · {i}/{len(wins)}")
+            if cut(video, w["start"], w["end"], out):
+                w["file"] = out
+                clips.append(w)
+        log(f"{len(clips)} klipp i {out_dir}")
+
+        montage = None
+        if want_montage and len(clips) >= 2:
+            set_status(f"Gör montage av {game} …")
+            best = sorted(sorted(clips, key=lambda w: -w["score"])[:12], key=lambda w: w["start"])
+            montage = os.path.join(out_dir, "Montage.mp4")
+            if not concat([w["file"] for w in best], montage):
+                montage = None
+
+        if want_vertical and clips:
+            vdir = os.path.join(out_dir, "Stående (TikTok, Instagram, Shorts)")
+            os.makedirs(vdir, exist_ok=True)
+            top = sorted(clips, key=lambda w: -w["score"])[:3]
+            for n, w in enumerate(top, 1):
+                set_status(f"Gör stående klipp {n}/{len(top)} …")
+                vertical(w["file"], os.path.join(vdir, f"{n}_{safe(w['label'])}_9x16.mp4"))
+            tag = "#cs2 #counterstrike2 #cs2clips" if any(e["type"] == "kill" for e in events) else "#gaming"
+            with open(os.path.join(vdir, "Beskrivning.txt"), "w", encoding="utf-8") as fh:
+                fh.write(f"{game} – {top[0]['label']} 🔥\n\n{tag} #gaming #fps #xhugaming\n")
+
+        uploaded = ""
+        if want_youtube and (montage or clips):
+            target = montage or max(clips, key=lambda w: w["score"])["file"]
+            set_status("Laddar upp till YouTube …")
+            title = f"{game} – höjdpunkter {time.strftime('%Y-%m-%d')}"
+            r = subprocess.run(["/usr/bin/xhu-youtube", "upload", target, title], capture_output=True, text=True)
+            if r.returncode == 0:
+                uploaded = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
+            else:
+                notify("YouTube-uppladdningen misslyckades", (r.stderr or r.stdout).strip()[-200:])
+
+        msg = f"{len(clips)} klipp" + (" + montage" if montage else "")
+        if uploaded:
+            msg += f"\nYouTube: {uploaded}"
+        notify(f"✂ {game}: klippen är klara", msg, out_dir)
+    finally:
+        set_status("")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

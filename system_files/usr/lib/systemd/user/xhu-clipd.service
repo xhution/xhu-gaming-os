@@ -1,0 +1,13 @@
+[Unit]
+Description=xhu gaming OS – autoklipp (tar emot spelhändelser från CS2 m.fl.)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/xhu-clipd
+Restart=on-failure
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=graphical-session.target

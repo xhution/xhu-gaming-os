@@ -64,12 +64,29 @@ def alive(pidfile):
 
 def duration(since):
     try:
-        secs = max(0, int(time.time()) - int(since))
+        secs = max(0, int(time.time() - float(since)))
     except ValueError:
         return ""
     h, rest = divmod(secs, 3600)
     m, s = divmod(rest, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def count_marks(since):
+    """Antal kills/markeringar sedan inspelningen startade."""
+    try:
+        start = float(since)
+    except ValueError:
+        return 0
+    n = 0
+    for line in read(os.path.join(RUN, "events.jsonl")).splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if float(ev.get("t", 0)) >= start and ev.get("type") in ("kill", "manual"):
+            n += 1
+    return n
 
 
 def collect():
@@ -89,10 +106,15 @@ def collect():
         mode = read(os.path.join(RUN, "capture.mode"))
         tid = duration(read(os.path.join(RUN, "capture.since")))
         target = read(os.path.join(RUN, "capture.target"))
+        marks = count_marks(read(os.path.join(RUN, "capture.since")))
+        if marks:
+            target_note = f" · {marks} klipp markerade"
+        else:
+            target_note = ""
         if mode == "stream":
             rows.append(("Inspelning", "live", f"Streamar till {PLATFORMS.get(target, target)} · {tid}"))
         else:
-            rows.append(("Inspelning", "rec", f"Spelar in · {tid} · {os.path.basename(target)}"))
+            rows.append(("Inspelning", "rec", f"Spelar in · {tid}{target_note} · {os.path.basename(target)}"))
     else:
         mode = conf.get("XHU_CAPTURE_MODE", "off")
         auto = conf.get("XHU_CAPTURE_AUTO", "yes") == "yes"
@@ -103,6 +125,12 @@ def collect():
             rows.append(("Inspelning", "wait", f"Väntar – streamar till {plat} när ett spel startar"))
         else:
             rows.append(("Inspelning", "off", "Av"))
+
+    clipping = read(os.path.join(RUN, "clipping"))
+    if clipping:
+        rows.append(("Autoklipp", "wait", clipping))
+    elif conf.get("XHU_CAPTURE_MODE") == "record" and conf.get("XHU_AUTOCLIP", "yes") == "yes":
+        rows.append(("Autoklipp", "on", "På – klipper frags och höjdpunkter efter spelet"))
 
     if not ai_installed:
         rows.append(("Lokal AI", "none", "Inte installerad"))

@@ -29,7 +29,7 @@ mkdir -p /usr/share/ublue-os/just
 cat /usr/share/xhu-gaming-os/xhu.just >> /usr/share/ublue-os/just/60-custom.just
 
 # --- Utseende: färgschema, ikoner, inloggningsskärm ---
-chmod 0755 /usr/bin/xhu-theme-apply /usr/bin/xhu-ai-ui /usr/bin/xhu-status
+chmod 0755 /usr/bin/xhu-theme-apply /usr/bin/xhu-ai-ui /usr/bin/xhu-status /usr/bin/xhu-clipd /usr/bin/xhu-clip-mark /usr/bin/xhu-clip-session /usr/bin/xhu-youtube
 gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
 echo "Inloggning – installerat: $(rpm -q sddm plasma-login-manager 2>/dev/null | tr '\n' ' ')"
 ls /usr/share/sddm/themes 2>/dev/null || true
@@ -77,6 +77,10 @@ rpm -q gpu-screen-recorder || true
 # --- Spelvakten (pausar AI, startar inspelning/streaming när ett spel startar) ---
 chmod 0755 /usr/bin/xhu-gamewatch /usr/bin/xhu-ai-start /usr/bin/xhu-ai-stop /usr/bin/xhu-capture-setup /usr/bin/xhu-desktop-icons
 systemctl --global enable xhu-gamewatch.service
+# Autoklipp: tar emot kills från CS2 och klipper efter spelet (behöver ffmpeg)
+systemctl --global enable xhu-clipd.service
+command -v ffmpeg >/dev/null || dnf5 install -y ffmpeg || dnf5 install -y ffmpeg-free || true
+echo "ffmpeg: $(command -v ffmpeg || echo saknas)"
 
 # --- xhu Updater ersätter Bazzites uppdaterare i menyn ---
 chmod 0755 /usr/bin/xhu-updater

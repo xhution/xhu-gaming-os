@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Markera klipp
+Comment=Markera ett klipp i inspelningen just nu
+Exec=/usr/bin/xhu-clip-mark
+Icon=xhu-capture
+NoDisplay=true
+X-KDE-Shortcuts=Meta+Alt+K
+Categories=Utility;

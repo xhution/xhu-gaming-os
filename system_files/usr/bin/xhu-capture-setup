@@ -9,7 +9,7 @@ import shlex
 import subprocess
 import sys
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QProcess, Qt
 from PyQt6.QtGui import QFont, QFontDatabase, QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -131,8 +131,9 @@ def field(title, widget):
 
 
 class Header(QFrame):
-    def __init__(self, step=None):
+    def __init__(self, step=None, total=3):
         super().__init__()
+        self.step = step
         self.setFixedHeight(64)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(28, 0, 28, 0)
@@ -146,14 +147,26 @@ class Header(QFrame):
         lay.addWidget(logo)
         lay.addWidget(label("INSPELNING & STREAMING", style="font-size:16px; font-weight:700; letter-spacing:1px;"))
         lay.addStretch(1)
+        self.dots = []
+        self.step_lbl = None
         if step:
-            for i in (1, 2):
+            for i in (1, 2, 3):
                 dot = QLabel()
                 dot.setFixedSize(24 if i == step else 8, 6)
                 dot.setStyleSheet(f"background:{LIME if i == step else ('#4d6600' if i < step else '#333')}; border-radius:3px;")
                 lay.addWidget(dot)
+                self.dots.append(dot)
             lay.addSpacing(6)
-            lay.addWidget(label(f"Steg {step} av 2", style="color:#9a9a9a; font-size:13px;"))
+            self.step_lbl = label("", style="color:#9a9a9a; font-size:13px;")
+            lay.addWidget(self.step_lbl)
+            self.set_total(total)
+
+    def set_total(self, total):
+        if not self.step:
+            return
+        for i, d in enumerate(self.dots, 1):
+            d.setVisible(i <= total)
+        self.step_lbl.setText(f"Steg {self.step} av {total}")
 
 
 def page(step, margins=(40, 26, 40, 22)):
@@ -161,7 +174,8 @@ def page(step, margins=(40, 26, 40, 22)):
     outer = QVBoxLayout(w)
     outer.setContentsMargins(0, 0, 0, 0)
     outer.setSpacing(0)
-    outer.addWidget(Header(step))
+    w.header = Header(step)
+    outer.addWidget(w.header)
     outer.addWidget(hline())
     body = QWidget()
     blay = QVBoxLayout(body)
@@ -211,6 +225,7 @@ class Setup(QWidget):
         lay.addWidget(self.stack)
         self.stack.addWidget(self.build_mode())
         self.stack.addWidget(self.build_settings())
+        self.stack.addWidget(self.build_clips())
         self.stack.addWidget(self.build_done())
 
     # ---- sida 1: läge
@@ -256,6 +271,8 @@ class Setup(QWidget):
         self.str_box.setVisible(not rec)
         self.quality_f.setVisible(rec)
         self.bitrate_f.setVisible(not rec)
+        self.settings_page.header.set_total(3 if rec else 2)
+        self.next2.setText("Nästa" if rec else "Spara")
         self.stack.setCurrentIndex(1)
 
     # ---- sida 2: inställningar
@@ -350,6 +367,73 @@ class Setup(QWidget):
         back = QPushButton("Tillbaka")
         back.setObjectName("ghost")
         back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        self.next2 = QPushButton("Nästa")
+        self.next2.setObjectName("primary")
+        self.next2.clicked.connect(self.after_settings)
+        foot.addWidget(back)
+        foot.addStretch(1)
+        foot.addWidget(self.next2)
+        self.settings_page = w
+        return w
+
+    def after_settings(self):
+        if self.mode() == "record":
+            self.stack.setCurrentIndex(2)
+        else:
+            self.save()
+
+    # ---- sida 3: autoklipp
+    def build_clips(self):
+        w, body, foot = page(3)
+        body.setSpacing(14)
+        body.addWidget(label("Autoklipp", "h1"))
+        body.addWidget(label("CS2: varje kill blir ett klipp, och multikills och aces hamnar först. "
+                             "Andra spel: de mest intensiva ögonblicken hittas i ljudet. "
+                             "Tryck Meta+Alt+K mitt i spelet för att markera ett eget klipp.", "muted", wrap=True))
+        c = self.conf
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        self.t_clip = self.toggle("Klipp ut frags och höjdpunkter", c.get("XHU_AUTOCLIP", "yes") == "yes")
+        self.t_montage = self.toggle("Montage efter matchen", c.get("XHU_CLIP_MONTAGE", "yes") == "yes")
+        self.t_vertical = self.toggle("Stående klipp för TikTok, Instagram och Shorts", c.get("XHU_CLIP_VERTICAL", "yes") == "yes")
+        self.t_yt = self.toggle("Ladda upp montaget till YouTube", c.get("XHU_CLIP_YOUTUBE", "no") == "yes")
+        grid.addWidget(self.t_clip, 0, 0)
+        grid.addWidget(self.t_montage, 0, 1)
+        grid.addWidget(self.t_vertical, 1, 0)
+        grid.addWidget(self.t_yt, 1, 1)
+        body.addLayout(grid)
+
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        self.c_before = combo([("5", "5 sekunder"), ("10", "10 sekunder"), ("20", "20 sekunder")], c.get("XHU_CLIP_BEFORE", "10"))
+        self.c_after = combo([("3", "3 sekunder"), ("5", "5 sekunder"), ("10", "10 sekunder")], c.get("XHU_CLIP_AFTER", "5"))
+        self.c_priv = combo([("private", "Privat"), ("unlisted", "Olistad"), ("public", "Offentlig")],
+                            c.get("XHU_CLIP_YT_PRIVACY", "private"))
+        row.addWidget(field("FÖRE VARJE FRAG", self.c_before), 1)
+        row.addWidget(field("EFTER VARJE FRAG", self.c_after), 1)
+        row.addWidget(field("SYNLIGHET PÅ YOUTUBE", self.c_priv), 1)
+        body.addLayout(row)
+
+        yt = QHBoxLayout()
+        yt.setSpacing(12)
+        self.yt_state = label("", style="font-size:14px;")
+        self.yt_btn = QPushButton("Koppla YouTube…")
+        self.yt_btn.setObjectName("ghost")
+        self.yt_btn.setFixedHeight(42)
+        self.yt_btn.clicked.connect(self.youtube_login)
+        yt.addWidget(self.yt_state, 1)
+        yt.addWidget(self.yt_btn)
+        body.addLayout(yt)
+        body.addWidget(label("YouTube kräver ett eget OAuth-klient-ID (Skrivbordsapp) från Google Cloud Console – "
+                             "se guiden på GitHub. Videor från egna API-projekt blir privata tills Google har granskat projektet.",
+                             style="color:#8a8a8a; font-size:12px;", wrap=True))
+        body.addStretch(1)
+        self.update_yt()
+
+        back = QPushButton("Tillbaka")
+        back.setObjectName("ghost")
+        back.clicked.connect(lambda: self.stack.setCurrentIndex(1))
         save = QPushButton("Spara")
         save.setObjectName("primary")
         save.clicked.connect(self.save)
@@ -357,6 +441,26 @@ class Setup(QWidget):
         foot.addStretch(1)
         foot.addWidget(save)
         return w
+
+    def update_yt(self):
+        token = os.path.expanduser("~/.config/xhu/youtube-token.json")
+        if os.path.exists(token):
+            self.yt_state.setText(f"<span style='color:{LIME}'>●</span>&nbsp; YouTube är kopplat")
+            self.yt_btn.setText("Koppla om…")
+        else:
+            self.yt_state.setText("<span style='color:#8a8a8a'>●</span>&nbsp; YouTube är inte kopplat")
+            self.yt_btn.setText("Koppla YouTube…")
+
+    def youtube_login(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Välj client_secret-filen från Google Cloud Console",
+                                           os.path.expanduser("~/Downloads"), "JSON (*.json)")
+        if not f:
+            return
+        self.yt_state.setText("Väntar på inloggning i webbläsaren …")
+        self.yt_proc = QProcess(self)
+        self.yt_proc.finished.connect(lambda *_: (self.update_yt(), self.t_yt.setChecked(
+            os.path.exists(os.path.expanduser("~/.config/xhu/youtube-token.json")) or self.t_yt.isChecked())))
+        self.yt_proc.start("/usr/bin/xhu-youtube", ["login", f])
 
     def toggle(self, text, on):
         b = QPushButton()
@@ -409,6 +513,13 @@ class Setup(QWidget):
             "XHU_AI_STOP_ON_GAME": "yes" if self.t_ai.isChecked() else "no",
             "XHU_AI_RESTART_AFTER_GAME": self.conf.get("XHU_AI_RESTART_AFTER_GAME", "no"),
             "XHU_GAME_PATTERNS": self.conf.get("XHU_GAME_PATTERNS", ""),
+            "XHU_AUTOCLIP": "yes" if self.t_clip.isChecked() else "no",
+            "XHU_CLIP_MONTAGE": "yes" if self.t_montage.isChecked() else "no",
+            "XHU_CLIP_VERTICAL": "yes" if self.t_vertical.isChecked() else "no",
+            "XHU_CLIP_YOUTUBE": "yes" if self.t_yt.isChecked() else "no",
+            "XHU_CLIP_BEFORE": self.c_before.currentData(),
+            "XHU_CLIP_AFTER": self.c_after.currentData(),
+            "XHU_CLIP_YT_PRIVACY": self.c_priv.currentData(),
         }
         os.makedirs(os.path.dirname(CONF), exist_ok=True)
         tmp = CONF + ".tmp"
@@ -459,10 +570,14 @@ class Setup(QWidget):
             auto = False
         if auto:
             text += "\n\nStartar automatiskt när ett spel startar och stoppas när du stänger det."
+        if v["XHU_CAPTURE_MODE"] == "record" and v["XHU_AUTOCLIP"] == "yes":
+            extra = [x for x, k in (("montage", "XHU_CLIP_MONTAGE"), ("stående klipp", "XHU_CLIP_VERTICAL"),
+                                    ("YouTube", "XHU_CLIP_YOUTUBE")) if v[k] == "yes"]
+            text += "\nAutoklipp är på" + (" – med " + ", ".join(extra) if extra else "") + "."
         if v["XHU_AI_STOP_ON_GAME"] == "yes":
             text += "\nDen lokala AI:n pausas medan du spelar."
         self.done_text.setText(text)
-        self.stack.setCurrentIndex(2)
+        self.stack.setCurrentIndex(3)
 
 
 def main():
