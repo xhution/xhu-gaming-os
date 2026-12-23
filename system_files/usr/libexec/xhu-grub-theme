@@ -25,6 +25,7 @@ fi
 cleanup() { [ "$RO" = 1 ] && mount -o remount,ro /boot || true; }
 trap cleanup EXIT
 
+rm -rf "$DST"
 mkdir -p "$DST"
 cp -a "$SRC/." "$DST/"
 echo "$VER" > "$DST/.version"

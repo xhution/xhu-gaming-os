@@ -1,4 +1,5 @@
 # xhu gaming OS – GRUB-tema (svart + limegrönt)
+# Loggan och menyn har fasta storlekar och centreras, så inget sträcks ut på skärmar som inte är 16:9.
 title-text: ""
 desktop-image: "background.png"
 desktop-color: "#0b0b0b"
@@ -9,8 +10,16 @@ terminal-top: "10%"
 terminal-width: "80%"
 terminal-height: "80%"
 
++ image {
+    left = 50%-110
+    top = 50%-310
+    width = 220
+    height = 220
+    file = "logo.png"
+}
+
 + label {
-    top = 45%
+    top = 50%-70
     left = 0
     width = 100%
     align = "center"
@@ -20,19 +29,19 @@ terminal-height: "80%"
 }
 
 + boot_menu {
-    left = 32%
-    top = 50%
-    width = 36%
-    height = 30%
+    left = 50%-320
+    top = 50%-40
+    width = 640
+    height = 280
     menu_pixmap_style = "menu_*.png"
     item_font = "Inter Regular 22"
     item_color = "#e8e8e8"
-    selected_item_font = "Inter Bold 24"
+    selected_item_font = "Inter Bold 22"
     selected_item_color = "#0b0b0b"
     selected_item_pixmap_style = "select_*.png"
-    item_height = 52
-    item_padding = 18
-    item_spacing = 8
+    item_height = 50
+    item_padding = 16
+    item_spacing = 10
     icon_width = 0
     icon_height = 0
     item_icon_space = 0
@@ -41,7 +50,7 @@ terminal-height: "80%"
 
 + label {
     id = "__timeout__"
-    top = 85%
+    top = 100%-84
     left = 0
     width = 100%
     align = "center"
@@ -51,7 +60,7 @@ terminal-height: "80%"
 }
 
 + label {
-    top = 89%
+    top = 100%-52
     left = 0
     width = 100%
     align = "center"
