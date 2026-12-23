@@ -25,7 +25,9 @@ TOGGLE_CMD = os.environ.get("XHU_TOGGLE_CMD", "/usr/bin/xhu-toggle").split()
 STATUS_COLORS = {"on": "#BFFF00", "rec": "#FF4646", "live": "#C878FF", "wait": "#FFD60A",
                  "off": "#8a8a8a", "warn": "#FF9632", "none": "#4a4a4a"}
 LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
-YAFTI = os.environ.get("XHU_YAFTI", "/usr/share/yafti/yafti.yml")
+YAFTI = os.environ.get("XHU_YAFTI") or next(
+    (p for p in ("/usr/share/xhu-gaming-os/portal.yml", "/usr/share/yafti/yafti.yml") if os.path.exists(p)),
+    "/usr/share/xhu-gaming-os/portal.yml")
 AUTOSTART = os.path.expanduser("~/.config/autostart/xhu-portal.desktop")
 LIME = "#BFFF00"
 

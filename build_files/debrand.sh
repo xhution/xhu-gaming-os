@@ -89,6 +89,10 @@ for f in /usr/share/applications/*.desktop; do
   esac
 done
 rm -f /etc/xdg/autostart/*bazzite* /etc/skel/.config/autostart/*bazzite* 2>/dev/null || true
+# xhu Portal bygger sina programlistor på Bazzite Portals lista – spara den innan paketet tas bort
+mkdir -p /usr/share/xhu-gaming-os
+[ -f /usr/share/yafti/yafti.yml ] && cp -f /usr/share/yafti/yafti.yml /usr/share/xhu-gaming-os/portal.yml
+rm -rf /usr/share/ublue-os/docs 2>/dev/null || true
 for pkg in yafti bazzite-updater bazzite-portal; do
   rpm -q "$pkg" >/dev/null 2>&1 && { rpm -e --nodeps --noscripts "$pkg" && echo "  avinstallerade $pkg"; } || true
 done
@@ -110,7 +114,7 @@ for f in /usr/share/applications/*.desktop /etc/xdg/autostart/*.desktop; do
 done
 # Lösenordsrutor (polkit) – bara text med stor bokstav, åtgärds-id:n (org.bazzite…) lämnas
 for f in /usr/share/polkit-1/actions/*.policy; do
-  [ -f "$f" ] && sed -i -E '/<(message|description)/ s/Bazzite/xhu gaming OS/g' "$f"
+  [ -f "$f" ] && sed -i -E '/action id=/! s/Bazzite/xhu gaming OS/g' "$f"
 done
 # ujust-listan: beskrivningar och grupper
 for f in /usr/share/ublue-os/just/*.just /usr/share/ublue-os/justfile; do
@@ -186,6 +190,7 @@ done
 echo "==> GRANSKNING: kvarvarande 'Bazzite' i användarsynliga filer"
 grep -rIl 'Bazzite' /usr/share/applications /etc/xdg /usr/share/plasma /usr/share/polkit-1/actions \
   /usr/share/ublue-os/motd /etc/skel 2>/dev/null | head -40 | sed 's/^/  /'
+echo "==> xhu Portal-lista: $(ls -la /usr/share/xhu-gaming-os/portal.yml 2>/dev/null || echo SAKNAS)"
 echo "==> GRANSKNING: bildfiler med bazzite i namnet"
 find /usr/share -iname '*bazzite*' \( -name '*.png' -o -name '*.svg' -o -name '*.jpg' \) 2>/dev/null | head -20 | sed 's/^/  /'
 echo "==> Avbrandning klar"
