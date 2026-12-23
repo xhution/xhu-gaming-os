@@ -99,7 +99,7 @@ def collect():
     rows = []
 
     rows.append(("Spelvakt", "on", "Igång – känner av spel") if st["xhu-gamewatch.service"]
-                else ("Spelvakt", "warn", "Stoppad – starta med: systemctl --user start xhu-gamewatch"))
+                else ("Spelvakt", "warn", "Av – slå på i xhu Portal (Spelläge) eller med: xhu-toggle spelvakt on"))
     rows.append(("Spel", "on", game) if game else ("Spel", "none", "Inget spel igång"))
 
     if alive(os.path.join(RUN, "capture.pid")):

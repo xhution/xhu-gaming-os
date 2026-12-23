@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 STATUS_CMD = os.environ.get("XHU_STATUS_CMD", "/usr/bin/xhu-status").split()
+TOGGLE_CMD = os.environ.get("XHU_TOGGLE_CMD", "/usr/bin/xhu-toggle").split()
 STATUS_COLORS = {"on": "#BFFF00", "rec": "#FF4646", "live": "#C878FF", "wait": "#FFD60A",
                  "off": "#8a8a8a", "warn": "#FF9632", "none": "#4a4a4a"}
 LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
@@ -39,6 +40,10 @@ QPushButton#tab:hover:!checked {{ border-color: #3a3a3a; }}
 QFrame#statusbox {{ background: #111111; border: 1px solid #262626; border-radius: 12px; }}
 QFrame#card {{ background: #141414; border: 1px solid #262626; border-radius: 14px; }}
 QFrame#card:hover {{ border-color: #3a3a3a; }}
+QPushButton#switch {{ background: #222; color: #9a9a9a; border: 1px solid #333; border-radius: 17px;
+    min-height: 34px; min-width: 74px; font-size: 13px; font-weight: 700; }}
+QPushButton#switch:checked {{ background: {LIME}; color: #0a0a0a; border-color: {LIME}; }}
+QPushButton#switch:disabled {{ background: #161616; color: #4a4a4a; border-color: #222; }}
 QPushButton#run {{ background: {LIME}; color: #0a0a0a; border: none; border-radius: 10px;
     min-height: 36px; padding: 0 18px; font-size: 13px; font-weight: 600; }}
 QPushButton#run:hover {{ background: #d4ff4d; }}
@@ -200,6 +205,59 @@ class Card(QFrame):
             self.badge.setText(txt.upper())
 
 
+class SwitchCard(QFrame):
+    """Ett reglage (på/av) för spelläget, styrs med xhu-toggle."""
+    def __init__(self, key, title, desc, portal):
+        super().__init__()
+        self.setObjectName("card")
+        self.key = key
+        self.portal = portal
+        self.desc = desc
+        self.search_text = f"{title} {desc}".lower()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(18, 14, 14, 14)
+        lay.setSpacing(14)
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        col.addWidget(label(title, "font-size:15px; font-weight:600;"))
+        self.desc_lbl = label(desc, "color:#a8a8a8; font-size:13px;", wrap=True)
+        col.addWidget(self.desc_lbl)
+        lay.addLayout(col, 1)
+        self.btn = QPushButton("AV")
+        self.btn.setObjectName("switch")
+        self.btn.setCheckable(True)
+        self.btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn.clicked.connect(self.flip)
+        lay.addWidget(self.btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.proc = QProcess(self)
+        self.proc.finished.connect(lambda *_: portal.refresh_switches())
+
+    def set_state(self, st):
+        if self.proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        on, avail = bool(st.get("on")), bool(st.get("available", True))
+        self.btn.setEnabled(avail)
+        self.btn.setChecked(on and avail)
+        self.btn.setText("PÅ" if on and avail else "AV")
+        note = st.get("note") or ""
+        self.desc_lbl.setText(self.desc + (f"<br><span style='color:#7a7a7a'>{html.escape(note)}</span>" if note else ""))
+
+    def flip(self):
+        on = self.btn.isChecked()
+        self.btn.setText("…")
+        self.btn.setEnabled(False)
+        self.proc.start(TOGGLE_CMD[0], TOGGLE_CMD[1:] + [self.key, "on" if on else "off"])
+
+
+SWITCHES = [
+    ("spelvakt", "Spelvakt", "Känner av när spel startar. Av = ingen automatisk inspelning, klippning eller AI-paus."),
+    ("inspelning", "Automatisk inspelning/streaming", "Startar inspelningen eller streamen när ett spel startar."),
+    ("autoklipp", "Autoklipp", "Klipper ut frags och höjdpunkter när spelet är slut."),
+    ("ai-paus", "Pausa AI vid spel", "Stänger av den lokala AI:n när ett spel startar."),
+    ("ai", "Lokal AI", "Ollama och xhu AI-chatt – stäng av för att frigöra grafikkortet."),
+]
+
+
 class Portal(QWidget):
     def __init__(self):
         super().__init__()
@@ -258,14 +316,16 @@ class Portal(QWidget):
         self.status_proc.finished.connect(self.on_status)
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self.refresh_status)
+        self.status_timer.timeout.connect(lambda: hasattr(self, "switch_proc") and self.refresh_switches())
         self.status_timer.start(3000)
         QTimer.singleShot(100, self.refresh_status)
 
-        sections = [("Välkommen", [dict(title=t, desc=d, script=s, options=None, status=None) for t, d, s in XHU_WELCOME]),
+        self.switches = [SwitchCard(k, t, d, self) for k, t, d in SWITCHES]
+        sections = [("Spelläge", None), ("Välkommen", [dict(title=t, desc=d, script=s, options=None, status=None) for t, d, s in XHU_WELCOME]),
                     ("Hantera xhu", [dict(title=t, desc=d, script=s, options=None, status=None) for t, d, s in XHU_MANAGE])]
         for name, items in load_yafti():
             if name == "Systeminställningar":
-                sections[1][1].extend(items)
+                sections[2][1].extend(items)
             else:
                 sections.append((name, items))
 
@@ -283,7 +343,7 @@ class Portal(QWidget):
             b.clicked.connect(lambda _=False, idx=i: self.stack.setCurrentIndex(idx))
             tabs.addWidget(b)
             self.tab_buttons.append(b)
-            self.stack.addWidget(self.build_page(items))
+            self.stack.addWidget(self.build_page(items) if items is not None else self.build_switch_page())
         tabs.addStretch(1)
         self.tab_buttons[0].setChecked(True)
         body.addLayout(tabs)
@@ -311,6 +371,42 @@ class Portal(QWidget):
             chip.setToolTip(r.get("text", ""))
             self.status_lay.addWidget(chip)
         self.status_lay.addStretch(1)
+
+    def build_switch_page(self):
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.viewport().setObjectName("inner")
+        inner = QWidget()
+        inner.setObjectName("inner")
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(10)
+        for c in self.switches:
+            self.cards.append(c)
+            lay.addWidget(c)
+        more = Card("Fler inställningar för inspelning och klipp",
+                    "Mapp, codec, plattform, klipplängd och YouTube.", "/usr/bin/xhu-capture-setup")
+        self.cards.append(more)
+        lay.addWidget(more)
+        lay.addStretch(1)
+        area.setWidget(inner)
+        self.switch_proc = QProcess(self)
+        self.switch_proc.finished.connect(self.on_switches)
+        QTimer.singleShot(150, self.refresh_switches)
+        return area
+
+    def refresh_switches(self):
+        if self.switch_proc.state() == QProcess.ProcessState.NotRunning:
+            self.switch_proc.start(TOGGLE_CMD[0], TOGGLE_CMD[1:] + ["--json"])
+
+    def on_switches(self, *_):
+        try:
+            st = json.loads(bytes(self.switch_proc.readAllStandardOutput()).decode())
+        except ValueError:
+            return
+        for c in self.switches:
+            c.set_state(st.get(c.key, {}))
+        self.refresh_status()
 
     def build_page(self, items):
         area = QScrollArea()

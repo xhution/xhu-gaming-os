@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""xhu gaming OS – slå på/av spelläges-funktionerna.
+
+  xhu-toggle                      visar alla reglage
+  xhu-toggle --json               för xhu Portal
+  xhu-toggle NAMN on|off|toggle   ändrar ett reglage
+
+Namn: spelvakt, inspelning, autoklipp, ai-paus, ai
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+
+CONF = os.path.expanduser("~/.config/xhu/capture.conf")
+QUADLETS = os.path.expanduser("~/.config/containers/systemd")
+
+SWITCHES = [
+    ("spelvakt", "Spelvakt", "Känner av när spel startar. Av = ingen automatisk inspelning, klippning eller AI-paus."),
+    ("inspelning", "Automatisk inspelning/streaming", "Startar inspelningen eller streamen när ett spel startar."),
+    ("autoklipp", "Autoklipp", "Klipper ut frags och höjdpunkter när spelet är slut."),
+    ("ai-paus", "Pausa AI vid spel", "Stänger av den lokala AI:n när ett spel startar så spelet får hela grafikkortet."),
+    ("ai", "Lokal AI", "Ollama och xhu AI-chatt."),
+]
+
+
+def read_conf():
+    vals, lines = {}, []
+    try:
+        lines = open(CONF, encoding="utf-8").read().splitlines()
+    except OSError:
+        pass
+    for line in lines:
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, _, v = line.partition("=")
+            try:
+                p = shlex.split(v)
+                vals[k.strip()] = p[0] if p else ""
+            except ValueError:
+                pass
+    return vals, lines
+
+
+def set_conf(key, value):
+    _, lines = read_conf()
+    out, found = [], False
+    for line in lines:
+        if line.startswith(key + "="):
+            out.append(f"{key}={shlex.quote(value)}")
+            found = True
+        else:
+            out.append(line)
+    if not found:
+        if not out:
+            out.append("# xhu gaming OS – inspelning och streaming (ändras med 'Inspelning & streaming')")
+        out.append(f"{key}={shlex.quote(value)}")
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    tmp = CONF + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # streamnyckeln är hemlig
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    os.replace(tmp, CONF)
+
+
+def systemctl(*args):
+    try:
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def unit_on(unit):
+    r = systemctl("is-active", unit)
+    return bool(r) and r.stdout.strip() == "active"
+
+
+def state():
+    conf, _ = read_conf()
+    mode = conf.get("XHU_CAPTURE_MODE", "off")
+    ai_installed = os.path.exists(os.path.join(QUADLETS, "ollama.container"))
+    st = {
+        "spelvakt": {"on": unit_on("xhu-gamewatch.service"), "available": True, "note": ""},
+        "inspelning": {"on": conf.get("XHU_CAPTURE_AUTO", "yes") == "yes" and mode in ("record", "stream"),
+                       "available": mode in ("record", "stream"),
+                       "note": "" if mode in ("record", "stream") else "Välj först Spela in eller Streama i Inspelning & streaming"},
+        "autoklipp": {"on": conf.get("XHU_AUTOCLIP", "yes") == "yes" and mode == "record",
+                      "available": mode == "record",
+                      "note": "" if mode == "record" else "Kräver att du spelar in (inte streamar)"},
+        "ai-paus": {"on": conf.get("XHU_AI_STOP_ON_GAME", "yes") == "yes", "available": ai_installed,
+                    "note": "" if ai_installed else "Lokal AI är inte installerad"},
+        "ai": {"on": unit_on("ollama.service"), "available": ai_installed,
+               "note": "" if ai_installed else "Lokal AI är inte installerad"},
+    }
+    for key, title, desc in SWITCHES:
+        st[key].update(title=title, desc=desc)
+    return st
+
+
+def service(unit, on):
+    # Tjänsterna är påslagna för alla användare, så "av" görs med mask (bara för dig)
+    if on:
+        systemctl("unmask", unit)
+        systemctl("start", unit)
+    else:
+        systemctl("stop", unit)
+        systemctl("mask", unit)
+
+
+def apply(name, on):
+    if name == "spelvakt":
+        service("xhu-gamewatch.service", on)
+    elif name == "inspelning":
+        set_conf("XHU_CAPTURE_AUTO", "yes" if on else "no")
+    elif name == "autoklipp":
+        set_conf("XHU_AUTOCLIP", "yes" if on else "no")
+        service("xhu-clipd.service", on)
+    elif name == "ai-paus":
+        set_conf("XHU_AI_STOP_ON_GAME", "yes" if on else "no")
+    elif name == "ai":
+        subprocess.run(["/usr/bin/xhu-ai-start" if on else "/usr/bin/xhu-ai-stop"])
+    else:
+        sys.exit(f"Okänt namn: {name}\n{__doc__}")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        for key, v in state().items():
+            mark = "\033[38;2;191;255;0m● på\033[0m" if v["on"] else "\033[38;2;140;140;140m○ av\033[0m"
+            note = f"  \033[38;2;120;120;120m({v['note']})\033[0m" if v["note"] else ""
+            print(f"  {mark}  {v['title']:<34} xhu-toggle {key} on|off{note}")
+    elif a[0] == "--json":
+        print(json.dumps(state(), ensure_ascii=False))
+    elif len(a) == 2 and a[1] in ("on", "off", "toggle"):
+        cur = state().get(a[0])
+        if cur is None:
+            sys.exit(f"Okänt namn: {a[0]}\n{__doc__}")
+        on = (not cur["on"]) if a[1] == "toggle" else a[1] == "on"
+        apply(a[0], on)
+        print(f"{cur['title']}: {'på' if on else 'av'}")
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

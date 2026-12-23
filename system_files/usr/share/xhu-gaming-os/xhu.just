@@ -40,3 +40,7 @@ xhu-update:
 # xhu Portal – program, inställningar och verktyg
 xhu-portal:
     /usr/bin/xhu-portal
+
+# Installera om startmenyn (GRUB) i xhu-stil och leta efter Windows igen
+xhu-grub:
+    sudo XHU_GRUB_FORCE=1 /usr/libexec/xhu-grub-theme

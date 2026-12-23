@@ -1,0 +1,61 @@
+#!/bin/bash
+# xhu gaming OS – startmenyn (GRUB) i xhu-stil med Windows i listan.
+# Körs vid start; gör bara något när temat är nytt eller ändrat.
+#   XHU_GRUB_FORCE=1 /usr/libexec/xhu-grub-theme   tvingar en ny installation
+set -euo pipefail
+SRC=/usr/share/xhu-gaming-os/grub/xhu
+DST=/boot/grub2/themes/xhu
+DEF=/etc/default/grub
+
+[ -d /boot/grub2 ] || { echo "Ingen /boot/grub2 – hoppar över"; exit 0; }
+[ -f /etc/xhu/grub-theme-off ] && { echo "Avstängt (/etc/xhu/grub-theme-off)"; exit 0; }
+
+VER=$( (cd "$SRC" && sha256sum ./*; echo v2) | sha256sum | cut -c1-16)
+if [ "${XHU_GRUB_FORCE:-0}" != 1 ] && [ "$(cat "$DST/.version" 2>/dev/null)" = "$VER" ] \
+   && grep -q '^GRUB_THEME=.*xhu' "$DEF" 2>/dev/null; then
+  echo "xhu-temat är redan installerat"
+  exit 0
+fi
+
+# /boot kan vara skrivskyddad – öppna den en stund
+RO=0
+if findmnt -no OPTIONS /boot 2>/dev/null | grep -qw ro; then
+  mount -o remount,rw /boot && RO=1
+fi
+cleanup() { [ "$RO" = 1 ] && mount -o remount,ro /boot || true; }
+trap cleanup EXIT
+
+mkdir -p "$DST"
+cp -a "$SRC/." "$DST/"
+echo "$VER" > "$DST/.version"
+
+touch "$DEF"
+setkey() {
+  if grep -q "^$1=" "$DEF"; then sed -i "s|^$1=.*|$1=\"$2\"|" "$DEF"; else echo "$1=\"$2\"" >> "$DEF"; fi
+}
+setkey GRUB_THEME "$DST/theme.txt"
+setkey GRUB_TERMINAL_OUTPUT "gfxterm"
+setkey GRUB_GFXMODE "1920x1080,auto"
+setkey GRUB_GFXPAYLOAD_LINUX "keep"
+setkey GRUB_TIMEOUT "5"
+setkey GRUB_TIMEOUT_STYLE "menu"
+setkey GRUB_DISABLE_OS_PROBER "false"
+setkey GRUB_DISTRIBUTOR "xhu gaming OS"
+
+# Visa menyn varje gång (annars göms den efter en lyckad start)
+grub2-editenv - unset menu_auto_hide 2>/dev/null || true
+
+if [ -d /sys/firmware/efi ] && [ -e /etc/grub2-efi.cfg ]; then OUT=/etc/grub2-efi.cfg
+elif [ -e /etc/grub2.cfg ]; then OUT=/etc/grub2.cfg
+else OUT=/boot/grub2/grub.cfg; fi
+
+# Spara förra menyn om något skulle gå fel
+cp -a "$(readlink -f "$OUT")" /boot/grub2/grub.cfg.före-xhu 2>/dev/null || true
+if grub2-mkconfig -o "$OUT"; then
+  echo "Startmenyn i xhu-stil är installerad"
+else
+  echo "grub2-mkconfig misslyckades – återställer förra menyn" >&2
+  cp -a /boot/grub2/grub.cfg.före-xhu "$(readlink -f "$OUT")" 2>/dev/null || true
+  rm -f "$DST/.version"
+  exit 1
+fi

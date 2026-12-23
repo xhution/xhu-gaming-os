@@ -1,0 +1,15 @@
+[Unit]
+Description=xhu gaming OS – startmeny (GRUB) i xhu-stil
+ConditionPathExists=/run/ostree-booted
+ConditionPathExists=/boot/grub2
+ConditionKernelCommandLine=!rd.live.image
+After=local-fs.target boot.mount
+RequiresMountsFor=/boot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/xhu-grub-theme
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
