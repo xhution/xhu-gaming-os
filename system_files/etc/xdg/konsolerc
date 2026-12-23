@@ -4,3 +4,16 @@ DefaultProfile=xhu.profile
 [MainWindow]
 MenuBar=Disabled
 ToolBarsMovable=Disabled
+
+[TabBar]
+TabBarVisibility=AlwaysShowTabBar
+TabBarPosition=Top
+NewTabButton=true
+CloseTabButton=true
+ExpandTabWidth=true
+CloseTabOnMiddleMouseButton=true
+NewTabBehavior=PutNewTabAfterCurrentTab
+
+[KonsoleWindow]
+RememberWindowSize=true
+ShowWindowTitleOnTitleBar=true

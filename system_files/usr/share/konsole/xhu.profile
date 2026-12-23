@@ -12,10 +12,20 @@ UseCustomCursorColor=true
 Name=xhu
 Parent=FALLBACK/
 TerminalMargin=12
+LocalTabTitleFormat=%d
+RemoteTabTitleFormat=%H : %d
 TerminalCenter=false
 
 [Scrolling]
+HistorySize=20000
 ScrollBarPosition=2
 
 [Terminal Features]
 BlinkingCursorEnabled=true
+
+[Interaction Options]
+UnderlineLinksEnabled=true
+OpenLinksByDirectClickEnabled=true
+TrimTrailingSpacesInSelectedText=true
+CopyTextAsHTML=false
+AutoCopySelectedText=false
