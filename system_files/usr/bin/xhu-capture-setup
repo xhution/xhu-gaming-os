@@ -588,6 +588,7 @@ class Setup(QWidget):
 
 def main():
     app = QApplication(sys.argv)
+    app.setDesktopFileName("xhu-capture-setup")
     app.setApplicationName("Inspelning & streaming")
     app.setDesktopFileName("xhu-capture-setup")
     fams = QFontDatabase.families()

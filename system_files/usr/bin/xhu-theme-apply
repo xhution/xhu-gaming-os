@@ -1,6 +1,6 @@
 #!/bin/bash
 # xhu gaming OS – sätter xhu-färgerna en gång per användare (och igen när temat får en ny version)
-VERSION=7
+VERSION=8
 STATE="$HOME/.config/xhu"
 mkdir -p "$STATE"
 [ -f "$STATE/theme-v$VERSION" ] && exit 0
@@ -38,6 +38,12 @@ systemctl --user enable --now xhu-clipd.service >/dev/null 2>&1 || true
 if [ -n "$KW" ] && ! grep -q "XHU_SOUNDS='\?no" "$HOME/.config/xhu/features.conf" 2>/dev/null; then
   "$KW" --file kdeglobals --group Sounds --key Theme xhu
 fi
+
+# Skrivbordsgenvägar: uppdatera till nya ikoner
+DESK="$(xdg-user-dir DESKTOP 2>/dev/null)"; [ -d "$DESK" ] || DESK="$HOME/Desktop"
+for f in "$DESK"/xhu-*.desktop; do
+  [ -f "$f" ] && [ -f "/usr/share/applications/$(basename "$f")" ] && cp -f "/usr/share/applications/$(basename "$f")" "$f" && chmod +x "$f"
+done
 
 # Bazzite Portal ska inte starta – xhu Portal finns i menyn
 rm -f "$HOME/.config/autostart/bazzite-portal.desktop"

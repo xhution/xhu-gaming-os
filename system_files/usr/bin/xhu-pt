@@ -338,6 +338,8 @@ def ovning(kind="gamer"):
             self.pause_btn.setText("Fortsätt" if not self.running else "Pausa")
 
     app = QApplication.instance() or QApplication(sys.argv)
+
+    app.setDesktopFileName("xhu-pt")
     w = Win()
     w.show()
     return app, w

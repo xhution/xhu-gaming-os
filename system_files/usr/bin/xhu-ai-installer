@@ -763,6 +763,7 @@ class Installer(QWidget):
 
 def main():
     app = QApplication(sys.argv)
+    app.setDesktopFileName("xhu-ai-installer")
     app.setApplicationName("xhu AI – installation")
     app.setDesktopFileName("xhu-ai-installer")
     families = QFontDatabase.families()

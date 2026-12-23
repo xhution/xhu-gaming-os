@@ -346,6 +346,7 @@ class Updater(QWidget):
 
 def main():
     app = QApplication(sys.argv)
+    app.setDesktopFileName("xhu-updater")
     app.setApplicationName("xhu Updater")
     app.setDesktopFileName("xhu-updater")
     fams = QFontDatabase.families()

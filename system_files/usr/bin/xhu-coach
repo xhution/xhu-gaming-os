@@ -577,6 +577,8 @@ def gui(open_path=None):
             self.render_ai(tips)
 
     app = QApplication.instance() or QApplication(sys.argv)
+
+    app.setDesktopFileName("xhu-coach")
     app.setStyleSheet(STYLE)
     w = Coach()
     w.show()

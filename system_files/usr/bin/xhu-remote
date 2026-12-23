@@ -404,6 +404,8 @@ def gui():
             subprocess.Popen([sys.argv[0]])
 
     app = QApplication.instance() or QApplication(sys.argv)
+
+    app.setDesktopFileName("xhu-remote")
     w = Win()
     w.show()
     return app, w

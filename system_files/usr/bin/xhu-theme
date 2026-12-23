@@ -196,6 +196,8 @@ def gui():
             play("complete")
 
     app = QApplication.instance() or QApplication(sys.argv)
+
+    app.setDesktopFileName("xhu-theme")
     w = Win()
     w.show()
     return app, w

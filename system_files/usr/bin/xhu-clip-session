@@ -50,7 +50,7 @@ def conf():
 
 def notify(title, body, folder=None):
     log(f"{title} – {body}")
-    cmd = ["notify-send", "-a", "xhu gaming OS", "-i", "xhu-capture", title, body]
+    cmd = ["notify-send", "-a", "xhu gaming OS", "-i", "xhu-clip", title, body]
     if folder and shutil.which("notify-send"):
         cmd[1:1] = ["-A", "open=Öppna mappen"]
         try:

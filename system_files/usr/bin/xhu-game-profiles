@@ -499,6 +499,8 @@ def gui():
                     self.table.setItem(i, j, it)
 
     app = QApplication.instance() or QApplication(sys.argv)
+
+    app.setDesktopFileName("xhu-game-profiles")
     app.setStyleSheet(STYLE)
     w = Win()
     w.show()

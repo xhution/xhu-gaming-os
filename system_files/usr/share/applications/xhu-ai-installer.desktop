@@ -3,5 +3,5 @@ Type=Application
 Name=xhu AI – installation
 Comment=Installera lokal AI, AI-chatt och Claude Code
 Exec=/usr/bin/xhu-ai-installer
-Icon=xhu-gaming-os
+Icon=xhu-ai-installer
 Categories=System;Settings;
