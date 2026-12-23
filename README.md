@@ -70,6 +70,26 @@ Du får då Ollama + en färdig AI-chatt (**xhu AI**, http://localhost:3000), an
 - **Starta AI / Stäng av AI** finns som knappar på skrivbordet (`ujust xhu-ai-start`, `ujust xhu-ai-stop`).
 - Logg: `ujust xhu-gamewatch-log`
 
+## xhu Tema och ljud
+
+**xhu Tema** byter färg på hela systemet: lime, röd, cyan, lila eller orange, plus ett lime-tema med rutnät. Färgen gäller menyer, fönster, bakgrund, låsskärm och terminal.
+
+xhu-ljuden hör till samma tema: inloggning, notiser, inspelning start och stopp, markerat klipp och PT-påminnelser. De slås av i samma fönster.
+
+## xhu Mobil
+
+Slå på **xhu Mobil** i xhu Portal → Spelläge och öppna *xhu Mobil* i menyn. Skanna QR-koden med mobilen (samma wifi). Där har du:
+- status och reglage
+- snabbknappar: markera klipp, Gaming Mode, AI av och på, CS2-server, PT-pass, lås datorn
+- dina klipp och montage, som går att ladda ner direkt till mobilen
+- chatt med xhu AI
+
+Länken innehåller en hemlig kod, och *Ny kod* gör gamla länkar ogiltiga. Lägg sidan på mobilens hemskärm, så fungerar den som en app.
+
+## Hemsida
+
+Hemsidan ligger i `docs/`. Den publiceras med GitHub Pages: **Settings → Pages → Deploy from a branch → main / docs**. Adressen blir https://xhution.github.io/xhu-gaming-os/
+
 ## xhu Gaming Mode
 
 **xhu Gaming Mode** i menyn öppnar Steam i konsolläge (Big Picture) i helskärm. Där styr du allt med handkontrollen, och när du stänger Big Picture är du tillbaka på skrivbordet.

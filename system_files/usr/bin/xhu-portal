@@ -75,6 +75,8 @@ XHU_WELCOME = [
     ("xhu Spelprofiler", "Rätt inställningar per spel med ett klick, och FPS-mätning före och efter.", "/usr/bin/xhu-game-profiles"),
     ("CS2-server", "Starta en egen CS2-server för dig och polarna.", "/usr/bin/xhu-cs2-server"),
     ("xhu Coach", "Analys av dina CS2-matcher med tre tips till nästa match.", "/usr/bin/xhu-coach"),
+    ("xhu Mobil", "Styr datorn och hämta dina klipp från mobilen – skanna QR-koden.", "/usr/bin/xhu-remote"),
+    ("xhu Tema", "Välj färg, bakgrund och ljud.", "/usr/bin/xhu-theme"),
     ("PT-läge: rörlighetspass", "3,5 minuter rörlighet för nacke, axlar, handleder och höfter.", "/usr/bin/xhu-pt ovning"),
     ("Inspelning & streaming", "Spela in eller streama automatiskt när ett spel startar.", "/usr/bin/xhu-capture-setup"),
     ("Lokal AI", "Installera eller ändra AI-chatt och Claude Code.", "/usr/bin/xhu-ai-installer"),

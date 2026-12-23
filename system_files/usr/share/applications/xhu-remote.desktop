@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Mobil
+Comment=Styr datorn, se status och hämta klipp från mobilen
+Exec=/usr/bin/xhu-remote
+Icon=xhu-remote
+Categories=Utility;
+Keywords=mobil;telefon;fjärr;remote;qr;
