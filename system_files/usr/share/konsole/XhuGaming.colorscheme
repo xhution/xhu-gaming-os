@@ -3,7 +3,7 @@ Description=xhu gaming
 Opacity=0.94
 Blur=true
 Wallpaper=/usr/share/xhu-gaming-os/terminal-logo.png
-FillStyle=Pad
+FillStyle=Crop
 Anchor=0.5,0.5
 WallpaperOpacity=1
 

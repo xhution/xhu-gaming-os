@@ -54,24 +54,10 @@ fi
 
 echo "==> Terminalhälsning"
 mkdir -p /usr/share/ublue-os/motd
-cat > /usr/share/ublue-os/motd/template.md <<'EOF'
-# Välkommen till xhu gaming OS
-
-|  Kommando | Vad det gör |
-| ------- | ----------- |
-| `ujust xhu-update` | Uppdatera systemet (xhu Updater) |
-| `ujust xhu-ai` | Installera eller ändra lokal AI |
-| `ujust xhu-capture` | Inspelning och streaming |
-| `ujust xhu-ai-start` / `ujust xhu-ai-stop` | Starta eller stäng av AI |
-| `ujust toggle-user-motd` | Visa/dölj den här rutan |
-| `fastfetch` | Systeminformation |
-
-- [xhu gaming OS på GitHub](https://github.com/xhution/xhu-gaming-os)
-EOF
+cp /usr/share/xhu-gaming-os/motd/template.md /usr/share/ublue-os/motd/template.md
+cp /usr/share/xhu-gaming-os/motd/template.md /usr/share/ublue-os/motd/template.sv.md
 rm -rf /usr/share/ublue-os/motd/tips 2>/dev/null || true
-for f in /usr/share/ublue-os/motd/themes/*.json; do
-  [ -f "$f" ] && sed -i -E 's/"#[0-9a-fA-F]{6}"/"#BFFF00"/' "$f" 2>/dev/null
-done
+python3 "$(dirname "$0")/motd-recolor.py" /usr/share/ublue-os/motd/themes || true
 
 echo "==> fastfetch"
 FF_DIR=/usr/share/ublue-os/bazzite
