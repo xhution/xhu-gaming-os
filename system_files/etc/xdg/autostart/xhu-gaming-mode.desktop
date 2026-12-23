@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Gaming Mode vid inloggning
+Exec=/usr/bin/xhu-gaming-mode --login
+OnlyShowIn=KDE;
+NoDisplay=true
+X-KDE-autostart-phase=2

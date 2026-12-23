@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Gaming Mode
+Comment=Steam i konsolläge – spela med handkontrollen från soffan
+Exec=/usr/bin/xhu-gaming-mode
+Icon=xhu-gaming-mode
+Categories=Game;
+Keywords=gaming mode;big picture;konsol;handkontroll;steam deck;

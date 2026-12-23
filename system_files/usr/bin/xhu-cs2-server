@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""xhu CS2-server – egen Counter-Strike 2-server för dig och polarna, med ett klick.
+
+Servern körs i en behållare (podman, joedwards32/cs2) och laddar ner/uppdaterar
+CS2-servern själv. Första starten laddar ner ungefär 40–60 GB.
+
+  xhu-cs2-server            öppnar fönstret
+  xhu-cs2-server start|stop|status
+"""
+import json
+import os
+import secrets
+import shlex
+import socket
+import subprocess
+import sys
+import urllib.request
+
+HOME = os.path.expanduser("~")
+CONF = os.path.join(HOME, ".config/xhu/cs2-server.json")
+IMAGE = "docker.io/joedwards32/cs2:latest"
+NAME = "xhu-cs2"
+LIME = "#BFFF00"
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+
+MODES = {   # namn: (miljövariabler, extra argument)
+    "Competitive (5v5)": ({"CS2_GAMEALIAS": "competitive"}, ""),
+    "Wingman (2v2)": ({"CS2_GAMEALIAS": "wingman"}, ""),
+    "Casual": ({"CS2_GAMEALIAS": "casual"}, ""),
+    "Deathmatch": ({"CS2_GAMEALIAS": "deathmatch"}, ""),
+    "Övning (oändligt med pengar och ammo)": (
+        {"CS2_GAMETYPE": "0", "CS2_GAMEMODE": "1", "CS2_CHEATS": "1"},
+        "+sv_infinite_ammo 1 +mp_buy_anywhere 1 +mp_buytime 9999 +mp_maxmoney 60000 +mp_startmoney 60000 "
+        "+mp_freezetime 0 +mp_roundtime_defuse 60 +mp_warmup_end +bot_kick"),
+}
+MAPS = ["de_mirage", "de_inferno", "de_dust2", "de_nuke", "de_ancient", "de_anubis", "de_vertigo",
+        "de_overpass", "de_train", "cs_office", "cs_italy"]
+DEFAULTS = {"name": "xhu CS2-server", "password": "", "mode": "Competitive (5v5)", "map": "de_mirage",
+            "maxplayers": 10, "bots": 0, "bot_diff": 1, "lan": True, "token": "", "port": 27015,
+            "datadir": os.path.join(HOME, ".local/share/xhu/cs2-server"), "rcon": ""}
+
+
+def load():
+    c = dict(DEFAULTS)
+    try:
+        c.update(json.load(open(CONF, encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    if not c.get("rcon"):
+        c["rcon"] = secrets.token_urlsafe(12)
+    return c
+
+
+def save(c):
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    fd = os.open(CONF + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # token och lösenord
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(c, fh, ensure_ascii=False, indent=1)
+    os.replace(CONF + ".tmp", CONF)
+
+
+def podman(*args, timeout=60):
+    try:
+        return subprocess.run(["podman", *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        class R:
+            returncode, stdout, stderr = 1, "", str(e)
+        return R()
+
+
+def state():
+    r = podman("inspect", "-f", "{{.State.Status}}", NAME, timeout=15)
+    return r.stdout.strip() if r.returncode == 0 else "none"
+
+
+def lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 9))   # skickar inget, väljer bara rätt nätverkskort
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+def env_for(c):
+    mode_env, extra = MODES.get(c["mode"], MODES["Competitive (5v5)"])
+    env = {"CS2_SERVERNAME": c["name"], "CS2_PW": c["password"], "CS2_RCONPW": c["rcon"],
+           "CS2_MAXPLAYERS": str(c["maxplayers"]), "CS2_STARTMAP": c["map"], "CS2_PORT": str(c["port"]),
+           "CS2_LAN": "1" if c["lan"] or not c["token"] else "0", "SRCDS_TOKEN": c["token"],
+           "CS2_ADDITIONAL_ARGS": extra}
+    env.update(mode_env)
+    if c["bots"]:
+        env.update({"CS2_BOT_QUOTA": str(c["bots"]), "CS2_BOT_DIFFICULTY": str(c["bot_diff"]),
+                    "CS2_BOT_QUOTA_MODE": "fill"})
+    return env
+
+
+def start(c):
+    os.makedirs(c["datadir"], exist_ok=True)
+    podman("rm", "-f", NAME, timeout=60)
+    args = ["run", "-d", "--name", NAME, "--network", "host", "--userns", "keep-id:uid=1000,gid=1000",
+            "-v", f"{c['datadir']}:/home/steam/cs2-dedicated:Z", "--stop-timeout", "30"]
+    for k, v in env_for(c).items():
+        args += ["-e", f"{k}={v}"]
+    args.append(IMAGE)
+    return podman(*args, timeout=900)
+
+
+def stop():
+    return podman("stop", NAME, timeout=60)
+
+
+def connect_line(c, ip=None):
+    line = f"connect {ip or lan_ip()}:{c['port']}"
+    if c["password"]:
+        line += f"; password {c['password']}"
+    return line
+
+
+# ------------------------------------------------------------------ fönster
+
+def gui():
+    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtGui import QGuiApplication, QPixmap
+    from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+                                 QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+
+    STYLE = f"""
+    QWidget {{ background:#0b0b0b; color:#ececec; font-family: Inter, 'Noto Sans', sans-serif; font-size:14px; }}
+    QLabel, QCheckBox {{ background: transparent; }}
+    QLineEdit, QComboBox, QSpinBox {{ background:#151515; border:1px solid #2a2a2a; border-radius:10px; padding:8px; }}
+    QComboBox QAbstractItemView {{ background:#151515; selection-background-color:#1b2400; }}
+    QCheckBox::indicator {{ width:20px; height:20px; border-radius:6px; border:1px solid #444; background:#151515; }}
+    QCheckBox::indicator:checked {{ background:{LIME}; border-color:{LIME}; }}
+    QPlainTextEdit {{ background:#0f0f0f; border:1px solid #222; border-radius:10px; font-family:monospace; font-size:12px; color:#bdbdbd; }}
+    QPushButton {{ background:#1c1c1c; border:1px solid #333; border-radius:10px; padding:9px 16px; }}
+    QPushButton:hover {{ border-color:{LIME}; }}
+    QPushButton#primary {{ background:{LIME}; color:#0a0a0a; border:none; font-weight:700; }}
+    QPushButton#danger {{ background:#2a1212; border:1px solid #5a2020; }}
+    QPushButton:disabled {{ background:#151515; color:#555; border:1px solid #222; }}
+    QFrame#box {{ background:#121212; border:1px solid #262626; border-radius:14px; }}
+    """
+
+    def lbl(t, st=""):
+        w = QLabel(t)
+        w.setStyleSheet(st)
+        w.setWordWrap(True)
+        w.setTextFormat(Qt.TextFormat.RichText)
+        return w
+
+    def field(title, w):
+        box = QVBoxLayout()
+        box.setSpacing(4)
+        box.addWidget(lbl(title, "color:#8a8a8a; font-size:11px; font-weight:700; letter-spacing:1px;"))
+        box.addWidget(w)
+        return box
+
+    class Win(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.c = load()
+            self.setWindowTitle("xhu CS2-server")
+            self.resize(1000, 720)
+            v = QVBoxLayout(self)
+            v.setContentsMargins(22, 16, 22, 16)
+            v.setSpacing(12)
+            head = QHBoxLayout()
+            logo = QLabel()
+            pm = QPixmap(LOGO)
+            if not pm.isNull():
+                logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            head.addWidget(logo)
+            head.addWidget(lbl("XHU CS2-SERVER", "font-size:16px; font-weight:800; letter-spacing:1px;"))
+            head.addStretch(1)
+            self.badge = lbl("", "font-weight:700;")
+            head.addWidget(self.badge)
+            v.addLayout(head)
+
+            box = QFrame()
+            box.setObjectName("box")
+            g = QGridLayout(box)
+            g.setContentsMargins(18, 14, 18, 14)
+            g.setHorizontalSpacing(14)
+            g.setVerticalSpacing(10)
+            self.name = QLineEdit(self.c["name"])
+            self.pw = QLineEdit(self.c["password"])
+            self.pw.setPlaceholderText("tomt = öppen server")
+            self.mode = QComboBox()
+            self.mode.addItems(list(MODES))
+            self.mode.setCurrentText(self.c["mode"])
+            self.map = QComboBox()
+            self.map.setEditable(True)
+            self.map.addItems(MAPS)
+            self.map.setCurrentText(self.c["map"])
+            self.maxp = QSpinBox()
+            self.maxp.setRange(2, 64)
+            self.maxp.setValue(int(self.c["maxplayers"]))
+            self.bots = QSpinBox()
+            self.bots.setRange(0, 20)
+            self.bots.setValue(int(self.c["bots"]))
+            self.diff = QComboBox()
+            for i, t in enumerate(["Lätt", "Normal", "Svår", "Expert"]):
+                self.diff.addItem(t, i)
+            self.diff.setCurrentIndex(int(self.c["bot_diff"]) if int(self.c["bot_diff"]) < 4 else 2)
+            self.lan = QCheckBox("Bara lokalt nätverk (LAN) – ingen token behövs")
+            self.lan.setChecked(bool(self.c["lan"]))
+            self.token = QLineEdit(self.c["token"])
+            self.token.setEchoMode(QLineEdit.EchoMode.Password)
+            self.token.setPlaceholderText("Steam Game Server Token (för spel över internet)")
+            g.addLayout(field("SERVERNAMN", self.name), 0, 0)
+            g.addLayout(field("LÖSENORD", self.pw), 0, 1)
+            g.addLayout(field("LÄGE", self.mode), 0, 2)
+            g.addLayout(field("KARTA", self.map), 1, 0)
+            g.addLayout(field("MAX SPELARE", self.maxp), 1, 1)
+            bots = QHBoxLayout()
+            bots.addWidget(self.bots)
+            bots.addWidget(self.diff, 1)
+            bw = QWidget()
+            bw.setLayout(bots)
+            bots.setContentsMargins(0, 0, 0, 0)
+            g.addLayout(field("BOTTAR", bw), 1, 2)
+            g.addWidget(self.lan, 2, 0)
+            g.addLayout(field("TOKEN (INTERNET)", self.token), 2, 1, 1, 2)
+            tok = lbl("Spela över internet: skapa en token för app-ID <b>730</b> på "
+                      "<a style='color:#BFFF00' href='https://steamcommunity.com/dev/managegameservers'>"
+                      "steamcommunity.com/dev/managegameservers</a> och öppna port 27015 (TCP+UDP) i routern.",
+                      "color:#8a8a8a; font-size:12px;")
+            tok.setOpenExternalLinks(True)
+            g.addWidget(tok, 3, 0, 1, 3)
+            dirrow = QHBoxLayout()
+            self.dir = lbl(f"Servern sparas i: {self.c['datadir']} (behöver cirka 60 GB)", "color:#8a8a8a; font-size:12px;")
+            pick = QPushButton("Byt mapp …")
+            pick.clicked.connect(self.pick_dir)
+            dirrow.addWidget(self.dir, 1)
+            dirrow.addWidget(pick)
+            g.addLayout(dirrow, 4, 0, 1, 3)
+            v.addWidget(box)
+
+            conn = QHBoxLayout()
+            self.conn = lbl("", f"font-family:monospace; font-size:15px; color:{LIME}; background:#111; "
+                                 "border:1px solid #222; border-radius:10px; padding:10px;")
+            self.conn.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            copy = QPushButton("Kopiera")
+            copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(self.conn.text()))
+            conn.addWidget(self.conn, 1)
+            conn.addWidget(copy)
+            v.addLayout(conn)
+            v.addWidget(lbl("Kompisarna skriver raden ovan i CS2-konsolen (~). Du själv kan skriva "
+                            "<b>connect localhost:27015</b>.", "color:#8a8a8a; font-size:12px;"))
+
+            self.log = QPlainTextEdit()
+            self.log.setReadOnly(True)
+            self.log.setPlaceholderText("Serverloggen visas här när servern körs.")
+            v.addWidget(self.log, 1)
+
+            row = QHBoxLayout()
+            fw = QPushButton("Öppna brandväggen")
+            fw.setToolTip("Öppnar port 27015 (TCP/UDP) och 27020 (UDP) så att andra kan ansluta")
+            fw.clicked.connect(self.firewall)
+            self.stop_btn = QPushButton("Stoppa")
+            self.stop_btn.setObjectName("danger")
+            self.stop_btn.clicked.connect(self.do_stop)
+            self.start_btn = QPushButton("Starta servern")
+            self.start_btn.setObjectName("primary")
+            self.start_btn.clicked.connect(self.do_start)
+            self.status = lbl("", "color:#8a8a8a;")
+            row.addWidget(fw)
+            row.addWidget(self.status, 1)
+            row.addWidget(self.stop_btn)
+            row.addWidget(self.start_btn)
+            v.addLayout(row)
+            for w in (self.name, self.pw, self.token):
+                w.textChanged.connect(self.update_conn)
+            self.update_conn()
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.refresh)
+            self.timer.start(3000)
+            self.refresh()
+
+        def gather(self):
+            self.c.update(name=self.name.text().strip() or "xhu CS2-server", password=self.pw.text().strip(),
+                          mode=self.mode.currentText(), map=self.map.currentText().strip() or "de_mirage",
+                          maxplayers=self.maxp.value(), bots=self.bots.value(), bot_diff=self.diff.currentData(),
+                          lan=self.lan.isChecked(), token=self.token.text().strip())
+            return self.c
+
+        def update_conn(self, *_):
+            self.conn.setText(connect_line(self.gather()))
+
+        def pick_dir(self):
+            d = QFileDialog.getExistingDirectory(self, "Var ska CS2-servern sparas? (cirka 60 GB)", self.c["datadir"])
+            if d:
+                self.c["datadir"] = os.path.join(d, "xhu-cs2-server") if not d.endswith("cs2-server") else d
+                self.dir.setText(f"Servern sparas i: {self.c['datadir']} (behöver cirka 60 GB)")
+                save(self.c)
+
+        def refresh(self):
+            st = state()
+            colors = {"running": (LIME, "● Igång"), "exited": ("#8a8a8a", "○ Stoppad"),
+                      "created": ("#FFD60A", "● Startar"), "none": ("#8a8a8a", "○ Inte startad")}
+            col, txt = colors.get(st, ("#FFD60A", f"● {st}"))
+            self.badge.setText(f"<span style='color:{col}'>{txt}</span>")
+            self.stop_btn.setEnabled(st == "running")
+            self.start_btn.setText("Starta om med nya inställningar" if st == "running" else "Starta servern")
+            if st in ("running", "exited"):
+                r = podman("logs", "--tail", "120", NAME, timeout=15)
+                text = (r.stdout + r.stderr).strip()
+                if text and text != self.log.toPlainText():
+                    self.log.setPlainText(text)
+                    self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
+                if "Update state" in text and "Success!" not in text:
+                    self.status.setText("Laddar ner CS2-servern … första gången tar det en stund.")
+                elif st == "running":
+                    self.status.setText("Servern är igång.")
+
+        def do_start(self):
+            c = self.gather()
+            if not c["lan"] and not c["token"]:
+                self.status.setText("Utan token blir servern bara synlig i ditt lokala nätverk.")
+            save(c)
+            self.status.setText("Startar … (första gången hämtas servern, ungefär 40–60 GB)")
+            QApplication.processEvents()
+            r = start(c)
+            if r.returncode != 0:
+                self.status.setText("Kunde inte starta: " + (r.stderr or r.stdout).strip()[-200:])
+            self.refresh()
+
+        def do_stop(self):
+            self.status.setText("Stoppar …")
+            QApplication.processEvents()
+            stop()
+            self.refresh()
+
+        def firewall(self):
+            cmd = ("firewall-cmd --permanent --add-port=27015/tcp --add-port=27015/udp --add-port=27020/udp "
+                   "&& firewall-cmd --reload")
+            r = subprocess.run(["pkexec", "sh", "-c", cmd], capture_output=True, text=True)
+            self.status.setText("Brandväggen är öppen för CS2." if r.returncode == 0 else
+                                "Brandväggen ändrades inte.")
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setStyleSheet(STYLE)
+    w = Win()
+    w.show()
+    return app, w
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["start"]:
+        r = start(load())
+        print(r.stdout or r.stderr)
+        sys.exit(r.returncode)
+    if a[:1] == ["stop"]:
+        sys.exit(stop().returncode)
+    if a[:1] == ["status"]:
+        c = load()
+        print(f"{state()} · {connect_line(c)}")
+        return
+    app, w = gui()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

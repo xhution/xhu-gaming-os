@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Spelprofiler
+Comment=Rätt inställningar per spel och FPS-mätning
+Exec=/usr/bin/xhu-game-profiles
+Icon=xhu-game-profiles
+Categories=Game;Settings;
+Keywords=fps;profil;mangohud;gamemode;proton;

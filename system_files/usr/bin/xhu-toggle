@@ -5,7 +5,7 @@
   xhu-toggle --json               för xhu Portal
   xhu-toggle NAMN on|off|toggle   ändrar ett reglage
 
-Namn: spelvakt, inspelning, autoklipp, ai-paus, ai, pt, coach
+Namn: spelvakt, inspelning, autoklipp, ai-paus, ai, pt, coach, gaming-mode, autologin
 """
 import json
 import os
@@ -23,7 +23,8 @@ SWITCHES = [
     ("ai-paus", "Pausa AI vid spel", "Stänger av den lokala AI:n när ett spel startar så spelet får hela grafikkortet."),
     ("ai", "Lokal AI", "Ollama och xhu AI-chatt."),
     ("pt", "PT-läge", "Påminner om paus, vatten och rörlighet medan du spelar – aldrig mitt i en CS2-runda."),
-    ("coach", "xhu Coach", "Analyserar varje CS2-match och ger tre tips till nästa."),
+    ("coach", "xhu Coach", "Analyserar varje CS2-match och ger tre tips till nästa."),    ("gaming-mode", "Starta i Gaming Mode", "Öppnar Steam i konsolläge direkt när du loggar in – spela med handkontrollen."),
+    ("autologin", "Logga in automatiskt", "Datorn startar rakt in utan lösenord. Bra ihop med Gaming Mode, men vem som helst vid datorn kommer då in."),
 ]
 FEATURES = os.path.expanduser("~/.config/xhu/features.conf")
 
@@ -121,6 +122,13 @@ def state():
     feat = read_features()
     st["pt"] = {"on": feat.get("XHU_PT", "yes") == "yes", "available": True, "note": ""}
     st["coach"] = {"on": feat.get("XHU_COACH", "yes") == "yes", "available": True, "note": ""}
+    st["gaming-mode"] = {"on": feat.get("XHU_GAMING_MODE_LOGIN", "no") == "yes", "available": True, "note": ""}
+    try:
+        al = subprocess.run(["/usr/libexec/xhu-autologin", "status"], capture_output=True, text=True,
+                            timeout=5).stdout.strip() == "on"
+    except (OSError, subprocess.SubprocessError):
+        al = False
+    st["autologin"] = {"on": al, "available": os.path.exists("/usr/libexec/xhu-autologin"), "note": ""}
     for key, title, desc in SWITCHES:
         st[key].update(title=title, desc=desc)
     return st
@@ -153,6 +161,13 @@ def apply(name, on):
         set_feature("XHU_COACH", "yes" if on else "no")
         if on:
             service("xhu-clipd.service", True)
+    elif name == "gaming-mode":
+        set_feature("XHU_GAMING_MODE_LOGIN", "yes" if on else "no")
+    elif name == "autologin":
+        user = os.environ.get("USER") or os.getlogin()
+        r = subprocess.run(["pkexec", "/usr/libexec/xhu-autologin", "on" if on else "off"] + ([user] if on else []))
+        if r.returncode != 0:
+            sys.exit("Automatisk inloggning ändrades inte (avbrutet eller fel lösenord).")
     elif name == "ai":
         subprocess.run(["/usr/bin/xhu-ai-start" if on else "/usr/bin/xhu-ai-stop"])
     else:

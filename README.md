@@ -70,6 +70,43 @@ Du får då Ollama + en färdig AI-chatt (**xhu AI**, http://localhost:3000), an
 - **Starta AI / Stäng av AI** finns som knappar på skrivbordet (`ujust xhu-ai-start`, `ujust xhu-ai-stop`).
 - Logg: `ujust xhu-gamewatch-log`
 
+## xhu Gaming Mode
+
+**xhu Gaming Mode** i menyn öppnar Steam i konsolläge (Big Picture) i helskärm. Där styr du allt med handkontrollen, och när du stänger Big Picture är du tillbaka på skrivbordet.
+
+I **xhu Portal → Spelläge** finns två reglage:
+- **Starta i Gaming Mode** öppnar konsolläget direkt när du loggar in.
+- **Logga in automatiskt** gör att datorn startar rakt in utan lösenord. Då kommer vem som helst vid datorn in.
+
+## xhu Spelprofiler
+
+Här väljer du ett Steam-spel och ställer in det med snabbval (*Max FPS*, *Balanserat*, *Tyst och svalt*, *Låg upplösning + FSR*) eller med egna val:
+- GameMode
+- FPS-visning (MangoHud)
+- FPS-gräns
+- Nvidia DLSS/Reflex (NVAPI)
+- Gamescope med FSR-uppskalning
+- CS2 med obegränsad FPS
+- egna startargument
+
+Profilen sparas som startalternativ i Steam. Steam stängs automatiskt först, och en säkerhetskopia av `localconfig.vdf` sparas.
+
+**FPS-mätning:** bocka i *Mät FPS i 60 sekunder* och spela en minut. Byt sedan profil och mät igen. Fliken *FPS-mätningar* visar snitt-FPS, 1 % low och skillnaden mot förra mätningen.
+
+## CS2-server
+
+**CS2-server** i menyn startar en egen Counter-Strike 2-server i en behållare (`joedwards32/cs2`). Du väljer:
+- läge: Competitive, Wingman, Casual, Deathmatch eller Övning
+- karta, lösenord och antal spelare
+- bottar
+
+Fönstret visar raden som kompisarna klistrar in i CS2-konsolen.
+
+- **LAN** fungerar utan token.
+- **Över internet** krävs en token för app-ID 730 från [steamcommunity.com/dev/managegameservers](https://steamcommunity.com/dev/managegameservers), och port 27015 (TCP+UDP) måste öppnas i routern.
+
+Första starten laddar ner ungefär 40–60 GB. Knappen *Öppna brandväggen* öppnar portarna i datorn.
+
 ## xhu Coach (CS2)
 
 Efter varje CS2-match analyserar xhu Coach din statistik runda för runda och ger dig tre konkreta saker att jobba på till nästa match. Du får en notis när analysen är klar. Öppna **xhu Coach** i menyn för att se rapporten.

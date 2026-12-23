@@ -1,0 +1,18 @@
+#!/bin/bash
+# xhu Gaming Mode – Steam i konsolläge (Big Picture) i helskärm, styrs med handkontroll.
+#   xhu-gaming-mode            starta Gaming Mode
+#   xhu-gaming-mode --login    körs vid inloggning om "Starta i Gaming Mode" är påslaget
+FEAT="$HOME/.config/xhu/features.conf"
+if [ "$1" = "--login" ]; then
+  grep -q "^XHU_GAMING_MODE_LOGIN='\?yes" "$FEAT" 2>/dev/null || exit 0
+  sleep 3   # låt skrivbordet starta klart först
+fi
+notify-send -a "xhu gaming OS" -i xhu-gaming-os -t 3000 "xhu Gaming Mode" \
+  "Steam öppnas i konsolläge. Stäng Big Picture för att komma tillbaka till skrivbordet." 2>/dev/null
+if [ -x /usr/bin/bazzite-steam-bpm ]; then
+  exec /usr/bin/bazzite-steam-bpm
+fi
+if pgrep -x steam >/dev/null; then
+  exec steam steam://open/bigpicture
+fi
+exec steam -gamepadui

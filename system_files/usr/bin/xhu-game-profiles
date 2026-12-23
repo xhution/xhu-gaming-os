@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""xhu Spelprofiler – rätt inställningar per Steam-spel med ett klick, och FPS-mätning före/efter.
+
+Ändrar spelens startalternativ i Steam (localconfig.vdf). Steam måste vara stängt när
+de sparas, annars skriver Steam över dem – programmet stänger Steam åt dig.
+FPS mäts med MangoHud i 60 sekunder; resultaten sparas i ~/.local/share/xhu/bench.
+"""
+import csv
+import glob
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+BENCH = os.path.join(HOME, ".local/share/xhu/bench")
+LIME = "#BFFF00"
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+STEAM_ROOTS = [os.path.join(HOME, ".local/share/Steam"), os.path.join(HOME, ".steam/steam"),
+               os.path.join(HOME, ".var/app/com.valvesoftware.Steam/.local/share/Steam")]
+SKIP_APPS = re.compile(r"proton|steam linux runtime|steamworks|redistributable|sdk|dedicated server", re.I)
+
+
+# ------------------------------------------------------------------ VDF (Valves textformat)
+
+def vdf_parse(text):
+    tokens = re.findall(r'"((?:[^"\\]|\\.)*)"|([{}])', text)
+    pos = 0
+
+    def parse_obj():
+        nonlocal pos
+        obj = {}
+        while pos < len(tokens):
+            s, br = tokens[pos]
+            if br == "}":
+                pos += 1
+                return obj
+            key = s
+            pos += 1
+            if pos >= len(tokens):
+                break
+            s2, br2 = tokens[pos]
+            if br2 == "{":
+                pos += 1
+                obj[key] = parse_obj()
+            else:
+                obj[key] = s2
+                pos += 1
+        return obj
+    return parse_obj()
+
+
+def vdf_dump(obj, indent=0):
+    out = []
+    tab = "\t" * indent
+    for k, v in obj.items():
+        if isinstance(v, dict):
+            out.append(f'{tab}"{k}"\n{tab}{{\n{vdf_dump(v, indent + 1)}{tab}}}\n')
+        else:
+            out.append(f'{tab}"{k}"\t\t"{v}"\n')
+    return "".join(out)
+
+
+def ci_get(d, *keys, create=False):
+    """Hämtar nyckel utan hänsyn till stora/små bokstäver (Steam blandar 'apps' och 'Apps')."""
+    for k in keys:
+        found = next((x for x in d if x.lower() == k.lower()), None)
+        if found is None:
+            if not create:
+                return None
+            d[k] = {}
+            found = k
+        d = d[found]
+    return d
+
+
+# ------------------------------------------------------------------ Steam
+
+def steam_root():
+    for r in STEAM_ROOTS:
+        if os.path.isdir(os.path.join(r, "steamapps")):
+            return r
+    return None
+
+
+def libraries(root):
+    libs = [root]
+    try:
+        data = vdf_parse(open(os.path.join(root, "steamapps/libraryfolders.vdf"), encoding="utf-8", errors="ignore").read())
+        for v in (ci_get(data, "libraryfolders") or {}).values():
+            if isinstance(v, dict) and v.get("path"):
+                libs.append(v["path"])
+    except OSError:
+        pass
+    seen, out = set(), []
+    for l in libs:
+        rp = os.path.realpath(l)
+        if rp not in seen and os.path.isdir(os.path.join(l, "steamapps")):
+            seen.add(rp)
+            out.append(l)
+    return out
+
+
+def installed_games(root):
+    games = {}
+    for lib in libraries(root):
+        for acf in glob.glob(os.path.join(lib, "steamapps/appmanifest_*.acf")):
+            try:
+                st = ci_get(vdf_parse(open(acf, encoding="utf-8", errors="ignore").read()), "AppState") or {}
+            except OSError:
+                continue
+            name, appid = st.get("name", ""), st.get("appid", "")
+            if appid and name and not SKIP_APPS.search(name):
+                games[appid] = name
+    return dict(sorted(games.items(), key=lambda x: x[1].lower()))
+
+
+def localconfigs(root):
+    return glob.glob(os.path.join(root, "userdata/*/config/localconfig.vdf"))
+
+
+def read_launch(path, appid):
+    try:
+        data = vdf_parse(open(path, encoding="utf-8", errors="ignore").read())
+    except OSError:
+        return ""
+    apps = ci_get(data, "UserLocalConfigStore", "Software", "Valve", "Steam", "apps") or {}
+    return (apps.get(appid) or {}).get("LaunchOptions", "").replace('\\"', '"')
+
+
+def write_launch(path, appid, options):
+    raw = open(path, encoding="utf-8", errors="ignore").read()
+    data = vdf_parse(raw)
+    apps = ci_get(data, "UserLocalConfigStore", "Software", "Valve", "Steam", "apps", create=True)
+    app = apps.setdefault(appid, {})
+    if options:
+        app["LaunchOptions"] = options.replace('"', '\\"')
+    else:
+        app.pop("LaunchOptions", None)
+    backup = path + ".xhu-backup"
+    if not os.path.exists(backup):
+        shutil.copy2(path, backup)
+    tmp = path + ".xhu-tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(vdf_dump(data))
+    os.replace(tmp, path)
+
+
+def steam_running():
+    return subprocess.run(["pgrep", "-x", "steam"], capture_output=True).returncode == 0
+
+
+def stop_steam(timeout=40):
+    if not steam_running():
+        return True
+    subprocess.run(["steam", "-shutdown"], capture_output=True, timeout=20)
+    for _ in range(timeout):
+        if not steam_running():
+            return True
+        time.sleep(1)
+    return not steam_running()
+
+
+# ------------------------------------------------------------------ profiler
+
+PRESETS = {
+    "Max FPS": dict(gamemode=True, mangohud=False, fps=0, nvidia=True, gamescope=False),
+    "Balanserat": dict(gamemode=True, mangohud=True, fps=0, nvidia=True, gamescope=False),
+    "Tyst och svalt": dict(gamemode=False, mangohud=False, fps=60, nvidia=True, gamescope=False),
+    "Låg upplösning + FSR": dict(gamemode=True, mangohud=False, fps=0, nvidia=True, gamescope=True),
+}
+CS2_ARGS = "+fps_max 0"
+
+
+def build_options(p, appid, screen=(2560, 1440)):
+    env, wrap, args = [], [], []
+    mango_cfg = []
+    if p.get("nvidia"):
+        env += ["PROTON_ENABLE_NVAPI=1", "DXVK_ENABLE_NVAPI=1"]
+    if p.get("fps"):
+        if p.get("mangohud") or p.get("bench"):
+            mango_cfg.append(f"fps_limit={p['fps']}")
+        else:
+            env.append(f"DXVK_FRAME_RATE={p['fps']}")
+    if p.get("bench"):
+        os.makedirs(BENCH, exist_ok=True)
+        mango_cfg += ["autostart_log=1", "log_duration=60", f"output_folder={BENCH}"]
+        if not p.get("mangohud"):
+            mango_cfg.append("no_display")
+    if mango_cfg:
+        env.append("MANGOHUD_CONFIG=" + ",".join(mango_cfg))
+    if p.get("gamescope"):
+        W, H = screen
+        w, h = (1920, 1080) if W > 1920 else (1280, 720)
+        wrap += ["gamescope", "-W", str(W), "-H", str(H), "-w", str(w), "-h", str(h), "-F", "fsr", "-f", "--"]
+    if p.get("gamemode"):
+        wrap.append("gamemoderun")
+    if p.get("mangohud") or p.get("bench"):
+        wrap.append("mangohud")
+    if appid == "730" and p.get("cs2"):
+        args.append(CS2_ARGS)
+    if p.get("extra"):
+        args.append(p["extra"].strip())
+    if not (env or wrap or args):
+        return ""
+    return " ".join(env + wrap + ["%command%"] + args).strip()
+
+
+def parse_options(opt):
+    p = dict(gamemode="gamemoderun" in opt, mangohud=False, fps=0, nvidia="PROTON_ENABLE_NVAPI=1" in opt,
+             gamescope=opt.startswith("gamescope") or " gamescope " in f" {opt} ", bench="autostart_log=1" in opt,
+             cs2=CS2_ARGS in opt, extra="")
+    m = re.search(r"fps_limit=(\d+)|DXVK_FRAME_RATE=(\d+)", opt)
+    if m:
+        p["fps"] = int(m.group(1) or m.group(2))
+    p["mangohud"] = "mangohud" in opt.split() and "no_display" not in opt
+    if "%command%" in opt:
+        tail = opt.split("%command%", 1)[1].replace(CS2_ARGS, "").strip()
+        p["extra"] = tail
+    elif opt.strip():
+        p["extra"] = opt.strip()
+    return p
+
+
+# ------------------------------------------------------------------ FPS-mätningar
+
+def bench_results():
+    res = []
+    for f in sorted(glob.glob(os.path.join(BENCH, "*.csv")), key=os.path.getmtime, reverse=True):
+        try:
+            rows = list(csv.reader(open(f, encoding="utf-8", errors="ignore")))
+        except OSError:
+            continue
+        idx = next((i for i, r in enumerate(rows) if r and r[0].strip().lower() == "fps"), None)
+        if idx is None:
+            continue
+        fps = []
+        for r in rows[idx + 1:]:
+            try:
+                fps.append(float(r[0]))
+            except (ValueError, IndexError):
+                pass
+        if len(fps) < 30:
+            continue
+        s = sorted(fps)
+        low = statistics.mean(s[: max(1, len(s) // 100)])
+        game = re.sub(r"_\d{4}-\d{2}-\d{2}.*$", "", os.path.basename(f)).replace(".csv", "")
+        res.append({"file": f, "game": game, "date": time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(f))),
+                    "avg": round(statistics.mean(fps)), "low": round(low), "max": round(max(fps))})
+    return res
+
+
+# ------------------------------------------------------------------ fönster
+
+def gui():
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QPixmap
+    from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                                 QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTabWidget,
+                                 QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView)
+
+    STYLE = f"""
+    QWidget {{ background:#0b0b0b; color:#ececec; font-family: Inter, 'Noto Sans', sans-serif; font-size:14px; }}
+    QLabel, QCheckBox {{ background: transparent; }}
+    QListWidget, QTableWidget {{ background:#111; border:1px solid #222; border-radius:12px; padding:6px; outline:0; }}
+    QListWidget::item {{ padding:9px; border-radius:8px; }}
+    QListWidget::item:selected {{ background:#1b2400; color:{LIME}; }}
+    QHeaderView::section {{ background:#141414; color:#9a9a9a; border:none; padding:6px; }}
+    QTableWidget::item {{ padding:6px; }}
+    QLineEdit, QComboBox {{ background:#151515; border:1px solid #2a2a2a; border-radius:10px; padding:9px; }}
+    QComboBox QAbstractItemView {{ background:#151515; selection-background-color:#1b2400; }}
+    QCheckBox {{ spacing:10px; padding:6px 0; }}
+    QCheckBox::indicator {{ width:20px; height:20px; border-radius:6px; border:1px solid #444; background:#151515; }}
+    QCheckBox::indicator:checked {{ background:{LIME}; border-color:{LIME}; }}
+    QPushButton {{ background:#1c1c1c; border:1px solid #333; border-radius:10px; padding:9px 16px; }}
+    QPushButton:hover {{ border-color:{LIME}; }}
+    QPushButton#primary {{ background:{LIME}; color:#0a0a0a; border:none; font-weight:700; }}
+    QPushButton#chip {{ border-radius:16px; padding:7px 14px; }}
+    QTabWidget::pane {{ border:none; }}
+    QTabBar::tab {{ background:#161616; color:#bdbdbd; padding:9px 18px; border-radius:16px; margin-right:6px; }}
+    QTabBar::tab:selected {{ background:{LIME}; color:#0a0a0a; font-weight:700; }}
+    QFrame#box {{ background:#121212; border:1px solid #262626; border-radius:14px; }}
+    """
+
+    def lbl(t, st=""):
+        w = QLabel(t)
+        w.setStyleSheet(st)
+        w.setWordWrap(True)
+        return w
+
+    class Win(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("xhu Spelprofiler")
+            self.resize(1040, 700)
+            v = QVBoxLayout(self)
+            v.setContentsMargins(20, 16, 20, 16)
+            head = QHBoxLayout()
+            logo = QLabel()
+            pm = QPixmap(LOGO)
+            if not pm.isNull():
+                logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            head.addWidget(logo)
+            head.addWidget(lbl("XHU SPELPROFILER", "font-size:16px; font-weight:800; letter-spacing:1px;"))
+            head.addStretch(1)
+            v.addLayout(head)
+            tabs = QTabWidget()
+            v.addWidget(tabs, 1)
+            tabs.addTab(self.profile_tab(), "Profiler")
+            tabs.addTab(self.bench_tab(), "FPS-mätningar")
+            tabs.currentChanged.connect(lambda i: i == 1 and self.load_bench())
+
+        # --- profiler
+        def profile_tab(self):
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 12, 0, 0)
+            self.root = steam_root()
+            self.games = installed_games(self.root) if self.root else {}
+            self.cfgs = localconfigs(self.root) if self.root else []
+            self.list = QListWidget()
+            self.list.setFixedWidth(290)
+            for appid, name in self.games.items():
+                it = QListWidgetItem(name)
+                it.setData(Qt.ItemDataRole.UserRole, appid)
+                self.list.addItem(it)
+            self.list.currentItemChanged.connect(lambda c, _: c and self.select(c.data(Qt.ItemDataRole.UserRole)))
+            h.addWidget(self.list)
+            right = QVBoxLayout()
+            right.setSpacing(10)
+            self.title = lbl("", "font-size:22px; font-weight:800;")
+            right.addWidget(self.title)
+            pr = QHBoxLayout()
+            pr.addWidget(lbl("Snabbval:", "color:#8a8a8a;"))
+            for name in PRESETS:
+                b = QPushButton(name)
+                b.setObjectName("chip")
+                b.clicked.connect(lambda _, n=name: self.apply_preset(n))
+                pr.addWidget(b)
+            pr.addStretch(1)
+            right.addLayout(pr)
+            box = QFrame()
+            box.setObjectName("box")
+            g = QGridLayout(box)
+            g.setContentsMargins(18, 14, 18, 14)
+            self.cb = {}
+            items = [("gamemode", "GameMode – prioriterar spelet (CPU och GPU)"),
+                     ("nvidia", "Nvidia: DLSS och Reflex i Windows-spel (NVAPI)"),
+                     ("mangohud", "Visa FPS och temperaturer (MangoHud)"),
+                     ("gamescope", "Spela i lägre upplösning, skala upp med FSR"),
+                     ("bench", "Mät FPS i 60 sekunder nästa gång spelet startar"),
+                     ("cs2", "CS2: obegränsad FPS (+fps_max 0)")]
+            for i, (k, t) in enumerate(items):
+                c = QCheckBox(t)
+                c.stateChanged.connect(self.preview)
+                self.cb[k] = c
+                g.addWidget(c, i // 2, i % 2)
+            g.addWidget(lbl("FPS-gräns", "color:#8a8a8a; font-size:12px; margin-top:6px;"), 3, 0)
+            self.fps = QComboBox()
+            for v_ in (0, 60, 120, 144, 165, 240):
+                self.fps.addItem("Ingen gräns" if v_ == 0 else f"{v_} FPS", v_)
+            self.fps.currentIndexChanged.connect(self.preview)
+            g.addWidget(self.fps, 4, 0)
+            g.addWidget(lbl("Egna tillägg (efter %command%)", "color:#8a8a8a; font-size:12px; margin-top:6px;"), 3, 1)
+            self.extra = QLineEdit()
+            self.extra.setPlaceholderText("t.ex. -dx11 -windowed")
+            self.extra.textChanged.connect(self.preview)
+            g.addWidget(self.extra, 4, 1)
+            right.addWidget(box)
+            right.addWidget(lbl("Startalternativ som sparas i Steam", "color:#8a8a8a; font-size:12px;"))
+            self.out = lbl("", f"font-family:monospace; color:{LIME}; background:#111; border:1px solid #222; border-radius:10px; padding:10px;")
+            self.out.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            right.addWidget(self.out)
+            self.state = lbl("", "color:#8a8a8a;")
+            right.addWidget(self.state)
+            right.addStretch(1)
+            row = QHBoxLayout()
+            reset = QPushButton("Återställ (inga startalternativ)")
+            reset.clicked.connect(lambda: self.save(clear=True))
+            pp = QPushButton("Byt Proton-version …")
+            pp.clicked.connect(lambda: subprocess.Popen(["flatpak", "run", "com.vysp3r.ProtonPlus"]))
+            save = QPushButton("Spara i Steam")
+            save.setObjectName("primary")
+            save.clicked.connect(lambda: self.save())
+            row.addWidget(reset)
+            row.addWidget(pp)
+            row.addStretch(1)
+            row.addWidget(save)
+            right.addLayout(row)
+            h.addLayout(right, 1)
+            if not self.games:
+                self.title.setText("Inga Steam-spel hittades")
+                self.state.setText("Installera spel i Steam först, öppna sedan Spelprofiler igen.")
+            else:
+                self.list.setCurrentRow(0)
+            return w
+
+        def screen(self):
+            s = QApplication.primaryScreen()
+            if not s:
+                return (2560, 1440)
+            g = s.geometry()
+            r = s.devicePixelRatio()
+            return (int(g.width() * r), int(g.height() * r))
+
+        def select(self, appid):
+            self.appid = appid
+            self.title.setText(self.games.get(appid, appid))
+            cur = read_launch(self.cfgs[0], appid) if self.cfgs else ""
+            p = parse_options(cur)
+            self.loading = True
+            for k, c in self.cb.items():
+                c.setChecked(bool(p.get(k)))
+            self.cb["cs2"].setVisible(appid == "730")
+            self.fps.setCurrentIndex(max(0, self.fps.findData(p.get("fps", 0))))
+            self.extra.setText(p.get("extra", ""))
+            self.loading = False
+            self.preview()
+            self.state.setText("Nuvarande: " + (cur or "inga startalternativ"))
+
+        def current(self):
+            p = {k: c.isChecked() for k, c in self.cb.items()}
+            p["fps"] = self.fps.currentData()
+            p["extra"] = self.extra.text()
+            return p
+
+        def preview(self, *_):
+            if getattr(self, "loading", False) or not hasattr(self, "appid"):
+                return
+            self.out.setText(build_options(self.current(), self.appid, self.screen()) or "(inga – spelet startar som vanligt)")
+
+        def apply_preset(self, name):
+            p = PRESETS[name]
+            self.loading = True
+            for k, c in self.cb.items():
+                if k in p:
+                    c.setChecked(p[k])
+            self.cb["cs2"].setChecked(self.appid == "730" and name == "Max FPS")
+            self.fps.setCurrentIndex(max(0, self.fps.findData(p["fps"])))
+            self.loading = False
+            self.preview()
+
+        def save(self, clear=False):
+            if not self.cfgs:
+                QMessageBox.warning(self, "xhu Spelprofiler", "Hittade ingen Steam-användare. Logga in i Steam en gång först.")
+                return
+            if steam_running():
+                if QMessageBox.question(self, "Stäng Steam?",
+                                        "Steam måste vara stängt när startalternativen sparas. Stänga Steam nu?") \
+                        != QMessageBox.StandardButton.Yes:
+                    return
+                self.state.setText("Stänger Steam …")
+                QApplication.processEvents()
+                if not stop_steam():
+                    self.state.setText("Steam stängdes inte – försök igen.")
+                    return
+            opt = "" if clear else build_options(self.current(), self.appid, self.screen())
+            for c in self.cfgs:
+                write_launch(c, self.appid, opt)
+            self.state.setText(f"Sparat för {self.games.get(self.appid)}. Starta Steam och spela.")
+            if clear:
+                self.select(self.appid)
+
+        # --- mätningar
+        def bench_tab(self):
+            w = QWidget()
+            v = QVBoxLayout(w)
+            v.setContentsMargins(0, 12, 0, 0)
+            v.addWidget(lbl("Bocka i “Mät FPS i 60 sekunder” på ett spel, spara och spela en minut. Byt profil och mät "
+                            "igen – här jämförs snitt-FPS och 1 % low (de jobbigaste ögonblicken).", "color:#a8a8a8;"))
+            self.table = QTableWidget(0, 5)
+            self.table.setHorizontalHeaderLabels(["Spel", "Datum", "Snitt FPS", "1 % low", "Mot förra"])
+            hh = self.table.horizontalHeader()
+            hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            for col in range(1, 5):
+                hh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+            self.table.verticalHeader().setVisible(False)
+            self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            v.addWidget(self.table, 1)
+            return w
+
+        def load_bench(self):
+            res = bench_results()
+            self.table.setRowCount(len(res))
+            for i, r in enumerate(res):
+                prev = next((x for x in res[i + 1:] if x["game"] == r["game"]), None)
+                diff = ""
+                if prev:
+                    d = r["avg"] - prev["avg"]
+                    diff = f"{'+' if d >= 0 else ''}{d} FPS ({round(100 * d / prev['avg']) if prev['avg'] else 0} %)"
+                for j, val in enumerate([r["game"], r["date"], str(r["avg"]), str(r["low"]), diff]):
+                    it = QTableWidgetItem(val)
+                    if j == 4 and diff:
+                        it.setForeground(Qt.GlobalColor.green if not diff.startswith("-") else Qt.GlobalColor.red)
+                    self.table.setItem(i, j, it)
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setStyleSheet(STYLE)
+    w = Win()
+    w.show()
+    return app, w
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--bench"]:
+        print(json.dumps(bench_results(), ensure_ascii=False, indent=1))
+    else:
+        app, w = gui()
+        sys.exit(app.exec())

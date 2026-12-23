@@ -1,0 +1,31 @@
+#!/bin/bash
+# xhu gaming OS – automatisk inloggning (körs med pkexec)
+#   xhu-autologin on ANVÄNDARE | off
+set -e
+CONF=/etc/plasmalogin.conf
+KW=$(command -v kwriteconfig6 || true)
+case "$1" in
+  on)
+    u="$2"; id "$u" >/dev/null 2>&1 || { echo "okänd användare: $u" >&2; exit 1; }
+    sess=plasma
+    [ -f /usr/share/wayland-sessions/plasma.desktop ] || sess=$(basename "$(ls /usr/share/wayland-sessions/*plasma*.desktop | head -1)" .desktop)
+    if [ -n "$KW" ] && [ -f "$CONF" ]; then
+      "$KW" --file "$CONF" --group Autologin --key User "$u"
+      "$KW" --file "$CONF" --group Autologin --key Session "$sess"
+    fi
+    if [ -d /etc/sddm.conf.d ] || command -v sddm >/dev/null; then
+      mkdir -p /etc/sddm.conf.d
+      printf '[Autologin]\nUser=%s\nSession=%s\n' "$u" "$sess" > /etc/sddm.conf.d/50-xhu-autologin.conf
+    fi
+    echo "Automatisk inloggning: på för $u" ;;
+  off)
+    if [ -n "$KW" ] && [ -f "$CONF" ]; then
+      "$KW" --file "$CONF" --group Autologin --key User --delete
+      "$KW" --file "$CONF" --group Autologin --key Session --delete
+    fi
+    rm -f /etc/sddm.conf.d/50-xhu-autologin.conf
+    echo "Automatisk inloggning: av" ;;
+  status)
+    grep -qs "^User=" <(sed -n '/^\[Autologin\]/,/^\[/p' "$CONF" 2>/dev/null; cat /etc/sddm.conf.d/50-xhu-autologin.conf 2>/dev/null) && echo on || echo off ;;
+  *) echo "användning: xhu-autologin on ANVÄNDARE | off | status" >&2; exit 2 ;;
+esac

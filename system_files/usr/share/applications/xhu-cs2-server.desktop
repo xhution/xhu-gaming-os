@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=CS2-server
+Comment=Egen Counter-Strike 2-server för dig och polarna
+Exec=/usr/bin/xhu-cs2-server
+Icon=xhu-cs2-server
+Categories=Game;
+Keywords=cs2;server;counter-strike;lan;
