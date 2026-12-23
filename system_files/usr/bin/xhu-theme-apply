@@ -1,6 +1,6 @@
 #!/bin/bash
 # xhu gaming OS – sätter xhu-färgerna en gång per användare (och igen när temat får en ny version)
-VERSION=4
+VERSION=5
 STATE="$HOME/.config/xhu"
 mkdir -p "$STATE"
 [ -f "$STATE/theme-v$VERSION" ] && exit 0
@@ -21,6 +21,11 @@ fi
 if [ -n "$KW" ]; then
   "$KW" --file ksplashrc --group KSplash --key Engine KSplashQML
   "$KW" --file ksplashrc --group KSplash --key Theme org.xhu.gaming.splash
+fi
+
+# Terminalen (Konsole) i xhu-stil
+if [ -n "$KW" ]; then
+  "$KW" --file konsolerc --group "Desktop Entry" --key DefaultProfile xhu.profile
 fi
 
 # Bazzite Portal ska inte starta – xhu Portal finns i menyn
