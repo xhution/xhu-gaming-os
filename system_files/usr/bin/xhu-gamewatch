@@ -133,7 +133,7 @@ autoclip() {
   ev="$STATE_DIR/events-$(date +%s).jsonl"
   mv -f "$STATE_DIR/events.jsonl" "$ev" 2>/dev/null || : > "$ev"
   notify "Inspelningen är sparad" "Klipper ut höjdpunkterna nu – du får ett meddelande när de är klara." xhu-capture
-  setsid nohup nice -n 10 /usr/bin/xhu-clip-session "$file" "$ev" "$since" "$CURRENT_NAME" \
+  setsid nohup nice -n 10 /usr/bin/xhu-clip-session "$file" "$ev" "$since" "$CURRENT_NAME" "$CURRENT" \
     >>"$STATE_DIR/clip.log" 2>&1 < /dev/null &
 }
 
@@ -141,6 +141,7 @@ game_started() {
   local id="$1" name="$2"
   log "Spel startat: $name ($id)"
   echo "$name" > "$STATE_DIR/game"
+  echo "$id" > "$STATE_DIR/game.id"
   rm -f "$STATE_DIR/ai-was-on"
   if [ "$XHU_AI_STOP_ON_GAME" = "yes" ] && systemctl --user is-active --quiet ollama.service; then
     touch "$STATE_DIR/ai-was-on"
@@ -152,7 +153,7 @@ game_started() {
 
 game_ended() {
   log "Spel slutade: $1"
-  rm -f "$STATE_DIR/game"
+  rm -f "$STATE_DIR/game" "$STATE_DIR/game.id"
   stop_capture
   if [ "$XHU_AI_RESTART_AFTER_GAME" = "yes" ] && [ -f "$STATE_DIR/ai-was-on" ]; then
     /usr/bin/xhu-ai-start

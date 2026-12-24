@@ -171,7 +171,10 @@ När du spelar in klipper xhu gaming OS ut höjdpunkterna automatiskt när spele
 Klippen hamnar i `<inspelningsmappen>/Klipp/<session>/`.
 
 - **CS2:** varje kill blir ett klipp (10 s före, 5 s efter). Kills nära varandra slås ihop, och 2K/3K/4K/ACE får högst prioritet. xhu lägger själv in CS2:s Game State Integration-fil. Starta om CS2 en gång efter första inloggningen.
-- **Andra spel:** de mest intensiva ögonblicken hittas i ljudet (skott, explosioner). Har du lokal AI med en bildmodell (till exempel `gemma3:12b`) tittar AI:n på bilden vid varje kandidat och väljer de bästa: kills, clutchar, vinster. AI:n startas en stund efter spelet och stängs av igen.
+- **Rocket League:** spelets Stats API slås på automatiskt. Dina mål, räddningar, demos och vinster blir klipp (motståndarnas mål räknas inte).
+- **Dota 2:** multikills blir *Double/Triple/Ultra Kill* och *Rampage*.
+- **Andra spel:** xhu letar efter ögonblick där både ljudet (skott, explosioner, jubel) och bilden (mycket rörelse) sticker ut. Har du lokal AI med en bildmodell (till exempel `gemma3:12b`) tittar den på tre bildrutor vid varje ögonblick och väljer de bästa. AI:n vet vad en höjdpunkt är i just ditt spel, till exempel *knock* och *squad wiped* i Apex, *ENEMY FELLED* i Elden Ring och *K.O.* i Street Fighter. AI:n startas en stund efter spelet och stängs av igen.
+- **Spelprofiler:** cirka 20 spel har egna inställningar för hur höjdpunkter hittas, hur långt klippen ska vara och vilka hashtags som används: Apex, Overwatch 2, Marvel Rivals, THE FINALS, PUBG, Deadlock, TF2, Call of Duty, Battlefield, Halo, Helldivers 2, Rust, Elden Ring, Street Fighter 6, Tekken 8, Forza och Minecraft. Övriga spel får en allmän profil. Egna profiler lägger du i `~/.config/xhu/clip-games.json`, med samma format som `/usr/share/xhu-gaming-os/clip-games.json`.
 - **Meta+Alt+K** markerar ett eget klipp mitt i spelet.
 - **Montage.mp4:** de bästa klippen i ordning.
 - **Stående (TikTok, Instagram, Shorts):** de tre bästa klippen i 9:16 plus en färdig beskrivning med hashtags. TikTok och Instagram tillåter inte att man laddar upp automatiskt utan godkänd app, så de här klippen laddar du upp själv.

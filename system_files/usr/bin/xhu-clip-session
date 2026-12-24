@@ -92,6 +92,39 @@ def has_audio(video):
 
 # ---------- höjdpunkter ----------
 
+# ---------- spelprofiler ----------
+
+def load_profile(game, game_id=""):
+    """Hittar spelets profil (via Steam-ID eller namn) i clip-games.json."""
+    data = {"default": {}, "games": []}
+    for path in (os.environ.get("XHU_CLIP_GAMES", "/usr/share/xhu-gaming-os/clip-games.json"),
+                 os.path.expanduser("~/.config/xhu/clip-games.json")):
+        try:
+            d = json.load(open(path, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        data["default"].update(d.get("default") or {})
+        data["games"] = (d.get("games") or []) + data["games"]
+    m = re.match(r"steam-(\d+)", game_id or "")
+    appid = int(m.group(1)) if m else None
+    prof = None
+    for g in data["games"]:
+        if appid and appid in (g.get("appids") or []):
+            prof = g
+            break
+    if not prof:
+        for g in data["games"]:
+            if g.get("match") and re.search(g["match"], game or "", re.I):
+                prof = g
+                break
+    out = dict(data["default"])
+    out.update(prof or {})
+    if not prof:
+        out["name"] = game or out.get("name", "Spel")
+        out["id"] = "okänt"
+    return out
+
+
 def load_events(path, start, length):
     events = []
     if not path or not os.path.exists(path):
@@ -108,9 +141,20 @@ def load_events(path, start, length):
     return events
 
 
+RL_EVENTS = {                 # Rocket League: händelse -> (poäng, etikett)
+    "goal": (3.0, "Mål"), "owngoal": (0.5, "Självmål"), "epicsave": (3.0, "Episk räddning"),
+    "save": (1.5, "Räddning"), "demolish": (1.5, "Demo"), "assist": (1.2, "Assist"),
+    "shot": (0.6, "Skott"), "win": (2.5, "Vinst"), "mvp": (2.0, "MVP"), "hattrick": (4.0, "Hattrick"),
+}
+
+
 def score(ev):
     if ev["type"] == "manual":
         return 4.0, "Markerat"
+    if ev["type"] in RL_EVENTS:
+        return RL_EVENTS[ev["type"]]
+    if ev["type"] == "kill" and ev.get("game") == "dota2":
+        return 1.0, "Kill"
     if ev["type"] == "kill":
         rk = int(ev.get("round_kills", 1))
         s = 1.0 + (0.5 if ev.get("headshot") else 0)
@@ -127,11 +171,30 @@ def score(ev):
     return 1.0, "Höjdpunkt"
 
 
-def audio_highlights(video, length, max_n):
-    """Hittar de mest intensiva ögonblicken (skott, explosioner, jubel) i ljudet."""
+def motion_per_sec(video):
+    """Hur mycket bilden rör sig, sekund för sekund. Läser bara nyckelbilderna, så det går snabbt."""
+    import tempfile
+    w, h = 64, 36
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.run(["nice", "-n", "10", "ffmpeg", "-hide_banner", "-nostats", "-skip_frame", "nokey",
+                               "-i", video, "-an", "-vf", f"scale={w}:{h},format=gray,showinfo",
+                               "-fps_mode", "passthrough", "-f", "rawvideo", "-"],
+                              stdout=subprocess.PIPE, stderr=err)
+        err.seek(0)
+        times = [float(x) for x in re.findall(rb"pts_time:\s*([\d.]+)", err.read())]
+    raw, size = proc.stdout, w * h
+    frames = [raw[i:i + size] for i in range(0, len(raw) - size + 1, size)]
+    out, prev = {}, None
+    for t, fr in zip(times, frames):
+        if prev is not None:
+            out[int(t)] = sum(abs(a - b) for a, b in zip(fr, prev)) / size
+        prev = fr
+    return out
+
+
+def audio_per_sec(video):
     if not has_audio(video):
-        return []
-    log("letar höjdpunkter i ljudet …")
+        return {}
     proc = subprocess.run(["nice", "-n", "10", "ffmpeg", "-hide_banner", "-nostats", "-v", "verbose", "-vn", "-i", video,
                            "-af", "ebur128=framelog=verbose", "-f", "null", "-"],
                           capture_output=True, text=True, errors="ignore")
@@ -143,18 +206,54 @@ def audio_highlights(video, length, max_n):
         val = float(m.group(2))
         if val > per_sec.get(sec, -200):
             per_sec[sec] = val
-    if len(per_sec) < 30:
+    return per_sec
+
+
+def _z(values):
+    """Hur mycket ett värde sticker ut mot resten (robust mot menyer och tysta stunder)."""
+    if not values:
+        return {}
+    vals = list(values.values())
+    med = statistics.median(vals)
+    mad = statistics.median([abs(v - med) for v in vals]) or 1.0
+    return {k: max(-5.0, min(8.0, (v - med) / (1.4826 * mad))) for k, v in values.items()}
+
+
+def intense_moments(video, length, max_n):
+    """Hittar de mest intensiva ögonblicken: högt ljud (skott, explosioner, jubel) + mycket rörelse i bilden."""
+    log("letar höjdpunkter i ljud och bild …")
+    audio = audio_per_sec(video)
+    try:
+        motion = motion_per_sec(video)
+    except Exception as e:
+        log(f"rörelseanalys misslyckades: {e}")
+        motion = {}
+    if len(audio) < 30 and len(motion) < 15:
         return []
-    values = list(per_sec.values())
-    base = statistics.median(values)
-    loud = sorted(((v, s) for s, v in per_sec.items() if v >= base + 8 and v > -40), reverse=True)
+    za, zm = _z(audio), _z(motion)
+    # rörelsen finns bara vid nyckelbilder – sprid ut den över sekunderna runt
+    zm_s = {}
+    for t, v in zm.items():
+        for d in range(-2, 3):
+            zm_s[t + d] = max(zm_s.get(t + d, -9), v)
+    base = statistics.median(audio.values()) if audio else -200
+    secs = set(audio) | set(zm_s)
+    inten = {}
+    for sec in secs:
+        a = za.get(sec, 0.0)
+        m = max(-2.0, min(4.0, zm_s.get(sec, 0.0)))
+        if audio and audio.get(sec, -200) < -45:      # nästan tyst = meny/laddning
+            continue
+        inten[sec] = a + 0.45 * m
+    top = sorted(((v, s) for s, v in inten.items() if v >= 2.0), reverse=True)
     picked = []
-    for v, s in loud:
+    for v, s in top:
         if all(abs(s - p) >= 20 for _, p in picked):
             picked.append((v, s))
         if len(picked) >= max_n:
             break
-    return [{"type": "audio", "off": float(s), "loud": v - base} for v, s in sorted(picked, key=lambda x: x[1])]
+    return [{"type": "audio", "off": float(s), "loud": round(v * 3, 1),
+             "db": round(audio.get(s, base) - base, 1)} for v, s in sorted(picked, key=lambda x: x[1])]
 
 
 # ---------- AI som tittar på bilden ----------
@@ -214,7 +313,7 @@ def frame_b64(video, at):
     return base64.b64encode(out).decode() if out else None
 
 
-def vision_rate(video, events, game, max_n):
+def vision_rate(video, events, prof, max_n):
     """Låter en lokal AI-modell titta på bilden vid varje kandidat och poängsätta hur häftigt det ser ut."""
     model, started = ensure_ollama()
     if not model:
@@ -224,23 +323,32 @@ def vision_rate(video, events, game, max_n):
     try:
         for i, ev in enumerate(events, 1):
             set_status(f"AI tittar på höjdpunkter {i}/{len(events)} …")
-            imgs = [x for x in (frame_b64(video, ev["off"] - 0.5), frame_b64(video, ev["off"] + 1.2)) if x]
+            imgs = [x for x in (frame_b64(video, ev["off"] - 1.5), frame_b64(video, ev["off"]),
+                                frame_b64(video, ev["off"] + 1.5)) if x]
             if not imgs:
                 continue
-            prompt = (f"Det här är två bildrutor från spelet {game}, med en sekunds mellanrum. Hur spännande är "
-                      "ögonblicket för ett höjdpunktsklipp, 0–10? Leta efter kills (kill-feed, dödsskärm hos motståndaren), "
-                      "explosioner, vinst/clutch, nära döden. Meny, laddning eller lugnt läge = 0–2. Svara bara med JSON: "
-                      '{"score": tal, "label": "en etikett på svenska, högst 2 ord"}')
+            game = prof.get("name", "Spel")
+            prompt = (f"Tre bildrutor från spelet {game} ({prof.get('genre', 'spel')}), med 1,5 sekunds mellanrum. "
+                      f"I {game} är en höjdpunkt: {prof.get('look', '')}. "
+                      "Hur bra är ögonblicket för ett höjdpunktsklipp, 0–10? Meny, laddning, karta, lobby eller lugnt läge = 0–2. "
+                      "Svara bara med JSON: "
+                      '{"score": tal, "kind": "kill|multikill|win|goal|save|boss|clutch|funny|fail|other", '
+                      '"label": "kort etikett på svenska, högst 2 ord"}')
             try:
                 r = _ollama("/api/generate", {"model": model, "prompt": prompt, "images": imgs, "stream": False,
                                               "format": "json", "options": {"temperature": 0.2}}, timeout=120)
                 d = json.loads(r.get("response", "{}"))
                 score = float(d.get("score", 0))
                 label = str(d.get("label", "")).strip()[:18]
+                kind = str(d.get("kind", "other")).lower()
+                if kind == "multikill":
+                    score += 1
+                elif kind == "fail" and score > 6:
+                    score -= 1
             except Exception as e:
                 log(f"AI-bedömning misslyckades: {e}")
                 continue
-            ev = dict(ev, vision=score, vlabel=label)
+            ev = dict(ev, vision=score, vlabel=label, kind=kind)
             rated.append(ev)
     finally:
         if started:
@@ -263,19 +371,27 @@ def make_windows(events, before, after, length):
                 if ev.get("vlabel"):
                     name = ev["vlabel"].capitalize()
         a, b = max(0.0, ev["off"] - before), min(length, ev["off"] + after)
-        if wins and a <= wins[-1]["end"]:
+        if wins and a <= wins[-1]["end"] and b - wins[-1]["start"] <= 60:
             w = wins[-1]
             w["end"] = max(w["end"], b)
             w["score"] += s
             w["names"].append(name)
         else:
-            wins.append({"start": a, "end": b, "score": s, "names": [name]})
+            wins.append({"start": a, "end": b, "score": s, "names": [name], "moba": ev.get("game") == "dota2"})
     for w in wins:
         names = w["names"]
         kills = sum(1 for n in names if n.startswith("Kill") or n in ("2K", "3K", "4K", "ACE"))
+        if w.get("moba") and kills >= 2:
+            w["score"] += kills * 1.5
         best = next((n for n in ("ACE", "4K", "3K", "2K") if n in names), None)
+        prio = next((n for n in ("Hattrick", "Mål", "Episk räddning", "Vinst", "MVP") if n in names), None)
         if best:
             w["label"] = best
+        elif prio:
+            g = names.count("Mål")
+            w["label"] = f"{g} mål" if g > 1 and prio == "Mål" else prio
+        elif kills >= 2 and w.get("moba"):
+            w["label"] = {2: "Double Kill", 3: "Triple Kill", 4: "Ultra Kill"}.get(kills, "Rampage")
         elif kills > 1:
             w["label"] = f"{kills} kills"
         else:
@@ -541,9 +657,15 @@ def main():
     except (ValueError, OSError):
         start = 0.0
     game = sys.argv[4] if len(sys.argv) > 4 else "Spel"
+    prof = load_profile(game, sys.argv[5] if len(sys.argv) > 5 else "")
+    if prof.get("id") != "okänt":
+        game = prof.get("name", game)
     c = conf()
     before = float(c.get("XHU_CLIP_BEFORE", "10") or 10)
     after = float(c.get("XHU_CLIP_AFTER", "5") or 5)
+    if (before, after) == (10.0, 5.0):          # standardvärden -> spelets egna
+        before, after = float(prof.get("before", 10)), float(prof.get("after", 5))
+    log(f"{game}: profil {prof.get('id')} ({prof.get('source')}), {before:g} s före / {after:g} s efter")
     want_montage = c.get("XHU_CLIP_MONTAGE", "yes") == "yes"
     want_vertical = c.get("XHU_CLIP_VERTICAL", "yes") == "yes"
     want_youtube = c.get("XHU_CLIP_YOUTUBE", "no") == "yes"
@@ -563,13 +685,13 @@ def main():
     set_status(f"Klipper {game} …")
     try:
         events = load_events(events_path, start, length)
-        kills = [e for e in events if e["type"] == "kill"]
-        if not kills:
+        real = [e for e in events if e["type"] != "manual"]
+        if not real:                     # inga spelhändelser -> ljud, rörelse och AI
             max_n = max(3, min(12, int(length // 240) + 3))
             want_vision = c.get("XHU_CLIP_VISION", "yes") == "yes"
-            cand = audio_highlights(video, length, max_n * 2 if want_vision else max_n)
+            cand = intense_moments(video, length, max_n * 2 if want_vision else max_n)
             if want_vision and cand:
-                cand, used = vision_rate(video, cand, game, max_n)
+                cand, used = vision_rate(video, cand, prof, max_n)
                 if not used:
                     cand = sorted(sorted(cand, key=lambda e: -e.get("loud", 0))[:max_n], key=lambda e: e["off"])
             events += cand
@@ -610,9 +732,10 @@ def main():
             for n, w in enumerate(top, 1):
                 set_status(f"Gör stående klipp {n}/{len(top)} …")
                 vertical(w["file"], os.path.join(vdir, f"{n}_{safe(w['label'])}_9x16.mp4"))
-            tag = "#cs2 #counterstrike2 #cs2clips" if any(e["type"] == "kill" for e in events) else "#gaming"
+            tag = prof.get("tags", "#gaming")
             with open(os.path.join(vdir, "Beskrivning.txt"), "w", encoding="utf-8") as fh:
-                fh.write(f"{game} – {top[0]['label']} 🔥\n\n{tag} #gaming #fps #xhugaming\n")
+                fh.write(f"{game} – {top[0]['label']} 🔥\n\n{tag}" + ("" if "#gaming" in tag else " #gaming")
+                         + ("" if "#xhugaming" in tag else " #xhugaming") + "\n")
 
         uploaded = ""
         if want_youtube and (montage or clips):

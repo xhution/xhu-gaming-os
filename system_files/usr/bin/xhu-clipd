@@ -3,6 +3,8 @@
 
 * CS2 skickar sin spelstatus hit (Game State Integration, 127.0.0.1:3005).
   Varje kill du gör blir en händelse med exakt tidpunkt.
+* Dota 2 skickar sin status hit också (sökväg /dota).
+* Rocket League: Stats API (127.0.0.1:49123) – mål, räddningar, demos, vinst.
 * `xhu-clip-mark` (Meta+Alt+K) markerar ett eget klipp.
 
 Händelserna skrivs till $XDG_RUNTIME_DIR/xhu-gamewatch/events.jsonl.
@@ -375,6 +377,155 @@ class CoachRecorder:
 COACH = CoachRecorder()
 
 
+# ---------- Rocket League (Stats API) ----------
+
+RL_PORT = 49123
+RL_INI = """[TAGame.MatchStatsExporter_TA]
+Port=49123
+PacketSendRate=30
+"""
+RL_MAP = {"goal": "goal", "owngoal": "owngoal", "save": "save", "epicsave": "epicsave", "demolish": "demolish",
+          "demolition": "demolish", "assist": "assist", "shot": "shot", "shotongoal": "shot", "hattrick": "hattrick",
+          "mvp": "mvp"}
+
+
+def install_rl_config():
+    """Slår på Rocket Leagues Stats API (av som standard)."""
+    for lib in steam_libraries():
+        cfgdir = os.path.join(lib, "steamapps/common/rocketleague/TAGame/Config")
+        if not os.path.isdir(cfgdir):
+            continue
+        path = os.path.join(cfgdir, "DefaultStatsAPI.ini")
+        try:
+            old = open(path, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            old = ""
+        m = re.search(r"PacketSendRate\s*=\s*(\d+)", old)
+        if m and int(m.group(1)) > 0:
+            continue
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(RL_INI)
+        log(f"Rocket League: Stats API påslagen ({path})")
+
+
+def steam_me():
+    """Ditt Steam-ID och namn (för att veta vilka mål som är dina)."""
+    for root in (".local/share/Steam", ".steam/steam"):
+        path = os.path.join(HOME, root, "config/loginusers.vdf")
+        try:
+            txt = open(path, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        users = re.findall(r'"(\d{17})"\s*\{(.*?)\}', txt, re.S)
+        best = None
+        for sid, body in users:
+            name = re.search(r'"PersonaName"\s*"([^"]*)"', body)
+            recent = re.search(r'"MostRecent"\s*"1"', body)
+            if not best or recent:
+                best = (sid, name.group(1) if name else "")
+        if best:
+            return best
+    return ("", "")
+
+
+class RocketLeague:
+    def __init__(self):
+        self.sid, self.name = steam_me()
+        self.team = None
+        self.seen = set()
+
+    def is_me(self, target):
+        if not target:
+            return None
+        pid = str(target.get("PrimaryId") or target.get("Id") or "")
+        if self.sid and self.sid in pid:
+            return True
+        if self.name and target.get("Name") == self.name:
+            return True
+        return False if (self.sid or self.name) else None
+
+    def handle(self, msg):
+        ev = msg.get("Event") or ""
+        data = msg.get("Data") or {}
+        if isinstance(data, str):
+            try:
+                data = json.loads(data)
+            except ValueError:
+                data = {}
+        if ev == "UpdateState":
+            for p in data.get("Players") or []:
+                if self.is_me(p):
+                    self.team = p.get("TeamNum")
+        elif ev == "StatfeedEvent":
+            kind = RL_MAP.get(str(data.get("EventName") or data.get("Type") or "").lower().replace(" ", ""))
+            if not kind:
+                return
+            me = self.is_me(data.get("MainTarget"))
+            if me is None and kind not in ("goal", "epicsave"):   # vet inte vem du är: bara mål och stora räddningar
+                return
+            if me is False:
+                return
+            key = (data.get("MatchGuid"), kind, round(time.time()))
+            if key in self.seen:
+                return
+            self.seen.add(key)
+            write_event(kind, game="rocketleague")
+        elif ev == "MatchEnded":
+            win = data.get("WinnerTeamNum")
+            if self.team is not None and win == self.team:
+                write_event("win", game="rocketleague")
+        elif ev == "MatchCreated":
+            self.seen.clear()
+
+
+def rl_running():
+    try:
+        gid = open(os.path.join(RUN, "game.id")).read().strip()
+    except OSError:
+        gid = ""
+    if gid == "steam-252950":
+        return True
+    import subprocess
+    return subprocess.run(["pgrep", "-fi", "rocketleague.exe"], capture_output=True).returncode == 0
+
+
+def rocket_league_loop():
+    import socket
+    while True:
+        if not rl_running():
+            time.sleep(5)
+            continue
+        try:
+            with socket.create_connection(("127.0.0.1", RL_PORT), timeout=5) as sock:
+                log("Rocket League: ansluten till Stats API")
+                rl, buf, dec = RocketLeague(), "", json.JSONDecoder()
+                sock.settimeout(30)
+                while True:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk.decode("utf-8", "ignore")
+                    while True:
+                        buf = buf.lstrip()
+                        if not buf:
+                            break
+                        try:
+                            msg, end = dec.raw_decode(buf)
+                        except ValueError:
+                            if len(buf) > 2_000_000:
+                                buf = ""
+                            break
+                        buf = buf[end:]
+                        if isinstance(msg, dict):
+                            try:
+                                rl.handle(msg)
+                            except Exception as e:
+                                log(f"Rocket League: {e}")
+        except OSError:
+            pass
+        time.sleep(5)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -418,6 +569,7 @@ def keep_config():
         try:
             install_cs2_config()
             install_dota_config()
+            install_rl_config()
         except Exception as e:
             log(f"CS2-koppling: {e}")
         time.sleep(300)
@@ -426,6 +578,7 @@ def keep_config():
 def main():
     import threading
     threading.Thread(target=keep_config, daemon=True).start()
+    threading.Thread(target=rocket_league_loop, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     log(f"lyssnar på 127.0.0.1:{PORT}")
     server.serve_forever()
