@@ -7,6 +7,7 @@
 Mobilen öppnar http://<datorns IP>:8765 via QR-koden. Utan den hemliga koden i länken
 kommer ingen åt något. Servern svarar bara på det lokala nätverket.
 """
+import glob
 import json
 import os
 import secrets
@@ -31,7 +32,9 @@ ACTIONS = {
     "cs2-start": ["/usr/bin/xhu-cs2-server", "start"],
     "cs2-stop": ["/usr/bin/xhu-cs2-server", "stop"],
     "gaming-mode": ["/usr/bin/xhu-gaming-mode"],
-    "pt": ["/usr/bin/xhu-pt", "ovning"],
+    "pt": ["/usr/bin/xhu-pt", "ovning", "match"],
+    "pt-lang": ["/usr/bin/xhu-pt", "ovning", "lang"],
+    "vatten": ["/usr/bin/xhu-pt", "vatten"],
     "lock": ["loginctl", "lock-session"],
 }
 TOGGLES = ["spelvakt", "inspelning", "autoklipp", "ai-paus", "ai", "pt", "coach", "gaming-mode"]
@@ -105,6 +108,37 @@ def clips(limit=8):
     return out
 
 
+def pt_data():
+    """Dagens PT-siffror och veckan (läses av xhu-pt)."""
+    today = run_json(["/usr/bin/xhu-pt", "status", "--json"])
+    week = []
+    try:
+        import importlib.machinery
+        pt = importlib.machinery.SourceFileLoader("xhu_pt", "/usr/bin/xhu-pt").load_module()
+        week = pt.week()
+    except Exception:
+        pass
+    return {"today": today, "week": week}
+
+
+def coach_data():
+    plan = run_json(["/usr/bin/xhu-coach", "plan", "--json"]) or {}
+    latest = None
+    reps = sorted(glob.glob(os.path.join(os.path.expanduser("~/.local/share/xhu/coach/reports"), "*.json")), key=os.path.getmtime)
+    if reps:
+        try:
+            r = json.load(open(reps[-1], encoding="utf-8"))
+            if r.get("game") == "dota2":
+                latest = {"title": f"Dota 2 · {r.get('hero', '').replace('_', ' ').title()} – {r['result']}",
+                          "line": f"KDA {round(r.get('kda') or 0, 2)} · GPM {r.get('gpm')} · tips: {r['tips'][0]['title']}"}
+            else:
+                latest = {"title": f"{(r.get('map') or '').replace('de_', '').title()} {r['score'][0]}–{r['score'][1]} {r['result']}",
+                          "line": f"K/D {r.get('kd')} · ADR {r.get('adr')} · HS {r.get('hs_pct')} % · tips: {r['tips'][0]['title']}"}
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
+    return {"plan": plan, "latest": latest}
+
+
 def ai_chat(messages):
     try:
         with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=3) as r:
@@ -149,6 +183,9 @@ h2{font-size:13px;color:var(--mut);letter-spacing:1px;margin:18px 4px 4px;text-t
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#0f0f0fee;border-top:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
 nav button{flex:1;background:none;border:0;color:var(--mut);font:600 13px Inter,system-ui;padding:8px}nav button.a{color:var(--lime)}
 .tab{display:none}.tab.a{display:block}
+.bar{height:8px;background:#222;border-radius:6px;overflow:hidden;margin:6px 0 12px}.bar i{display:block;height:100%;background:var(--lime)}
+.big{font:900 34px Inter,system-ui;color:var(--lime)}.kv{display:flex;justify-content:space-between;padding:6px 0}
+.up{color:var(--lime)}.down{color:#ff6b6b}.step{padding:4px 0 4px 14px;position:relative;color:#ddd}.step::before{content:"●";color:var(--lime);position:absolute;left:0;font-size:9px;top:8px}
 a.file{display:flex;justify-content:space-between;color:#eee;text-decoration:none;padding:10px 0;border-bottom:1px solid #1d1d1d}
 #msgs{min-height:40vh}.m{padding:10px 12px;border-radius:14px;margin:8px 0;max-width:88%;white-space:pre-wrap}
 .m.u{background:#1b2400;margin-left:auto}.m.b{background:var(--card);border:1px solid var(--line)}
@@ -164,8 +201,12 @@ a.file{display:flex;justify-content:space-between;color:#eee;text-decoration:non
 <button class="btn" onclick="act('pt')">PT-pass på datorn</button><button class="btn" onclick="act('lock')">🔒 Lås datorn</button></div></section>
 <section id="t-switch" class="tab"><div class="card" id="switches"></div></section>
 <section id="t-clips" class="tab"><div id="clips"></div></section>
+<section id="t-pt" class="tab"><div class="card" id="pt"></div><div class="grid" style="margin-top:12px">
+<button class="btn p" onclick="act('vatten').then(loadPt)">💧 +1 glas vatten</button><button class="btn" onclick="act('pt')">Pass 2 min på datorn</button></div>
+<h2>Veckan</h2><div class="card" id="ptweek"></div></section>
+<section id="t-coach" class="tab"><div id="coach"></div></section>
 <section id="t-ai" class="tab"><div id="msgs"></div><div class="ask"><input id="q" placeholder="Fråga xhu AI …" enterkeyhint="send"><button class="btn p" onclick="ask()">Skicka</button></div></section>
-<nav><button class="a" data-t="status">Status</button><button data-t="switch">Reglage</button><button data-t="clips">Klipp</button><button data-t="ai">xhu AI</button></nav>
+<nav><button class="a" data-t="status">Status</button><button data-t="switch">Reglage</button><button data-t="pt">PT</button><button data-t="coach">Coach</button><button data-t="clips">Klipp</button><button data-t="ai">AI</button></nav>
 <div id="toast"></div>
 <script>
 const C={on:'#BFFF00',rec:'#FF4646',live:'#C878FF',wait:'#FFD60A',off:'#8a8a8a',warn:'#FF9632',none:'#4a4a4a'};
@@ -180,11 +221,25 @@ catch(e){$('#live').textContent='○ ingen kontakt';$('#live').style.color='#ff6
 async function tog(k,on){await api('/api/toggle',{name:k,on});toast(on?'På':'Av');load()}
 async function act(a){try{const r=await api('/api/action',{a});toast(r.ok?'Klart ✓':'Gick inte')}catch(e){toast('Gick inte')}setTimeout(load,800)}
 async function loadClips(){const d=await api('/api/clips');$('#clips').innerHTML=d.length?d.map(s=>`<h2>${esc(s.session)}</h2><div class="card">${s.files.map(f=>`<a class="file" href="/clip?f=${encodeURIComponent(f.path)}" download><span>${esc(f.name)}</span><span class="mut">${f.mb} MB ⬇</span></a>`).join('')}</div>`).join(''):'<div class="card mut">Inga klipp än. Spela in en match så hamnar höjdpunkterna här – färdiga att spara i mobilen och lägga upp.</div>'}
+function bar(l,c,g,u){const f=Math.min(100,g?100*c/g:0);return `<div class="kv"><b>${l}</b><span class="mut">${c} av ${g} ${u}</span></div><div class="bar"><i style="width:${f}%"></i></div>`}
+function hm(s){s=Math.round(s/60);return s>=60?`${Math.floor(s/60)} h ${s%60} min`:`${s} min`}
+async function loadPt(){try{const d=await api('/api/pt');if(!d.today){$('#pt').innerHTML='<span class="mut">PT-läget har ingen data än.</span>';return}const t=d.today,g=t.goals;
+$('#pt').innerHTML=`<div class="kv"><span class="mut">HÄLSOPOÄNG IDAG</span><span class="big">${t.score}</span></div>`+bar('Vatten',t.water,g.water,'glas')+bar('Rörlighet',Math.round(t.mobility/60),g.mobility,'min')+
+`<div class="kv"><b>Pauser</b><span class="mut">${t.breaks}</span></div><div class="kv"><b>Speltid</b><span class="mut">${hm(t.played)}</span></div><div class="kv"><b>Längst utan paus</b><span class="mut">${hm(t.longest)}</span></div><div class="kv"><b>Streak</b><span class="mut">${t.streak} dagar ${t.streak?'🔥':''}</span></div>`;
+const days=['sön','mån','tis','ons','tor','fre','lör'];$('#ptweek').innerHTML=(d.week||[]).map(x=>`<div class="kv"><b>${days[new Date(x.day).getDay()]}</b><span class="mut">${x.played?hm(x.played)+' · ':''}${x.score} p</span></div><div class="bar"><i style="width:${x.score}%"></i></div>`).join('')}catch(e){$('#pt').innerHTML='<span class="mut">Kunde inte hämta PT-läget.</span>'}}
+async function loadCoach(){try{const d=await api('/api/coach');const games=Object.entries(d.plan||{});
+let h=d.latest?`<div class="card"><span class="mut">SENASTE MATCHEN</span><div style="font:800 20px Inter;margin:4px 0">${esc(d.latest.title)}</div><span class="mut">${esc(d.latest.line)}</span></div>`:'';
+if(!games.length)h+='<div class="card mut">Inga analyserade matcher än. Spela en CS2- eller Dota 2-match med xhu Coach påslagen.</div>';
+for(const [g,v] of games){const p=v.progress,pl=v.plan;h+=`<h2>${g=='cs2'?'Counter-Strike 2':'Dota 2'} · ${p.matches} matcher</h2><div class="card">`+
+Object.values(p.series).map(s=>`<div class="kv"><b>${esc(s.label)}</b><span>${s.recent??'–'} ${s.change!=null?`<span class="${(s.change>=0)==(s.better_high!==false)?'up':'down'}">${s.change>=0?'▲':'▼'} ${Math.abs(s.change)} %</span>`:''}</span></div>`).join('')+
+(pl.goal?`<div class="kv" style="margin-top:6px"><span class="mut">VECKANS MÅL</span><b>${esc(pl.goal.label)} ${pl.goal.start} → ${pl.goal.target}</b></div>`:'')+`</div>`+
+pl.focus.map(f=>`<div class="card"><b>${esc(f.title)}</b> <span class="mut">· ${f.count} av 10 matcher</span>${f.steps.map(x=>`<div class="step">${esc(x)}</div>`).join('')}</div>`).join('')}
+$('#coach').innerHTML=h}catch(e){$('#coach').innerHTML='<div class="card mut">Kunde inte hämta xhu Coach.</div>'}}
 async function ask(){const q=$('#q').value.trim();if(!q)return;$('#q').value='';hist.push({role:'user',content:q});draw();
 const r=await api('/api/chat',{messages:hist}).catch(()=>({error:'Ingen kontakt'}));hist.push({role:'assistant',content:r.reply||('⚠ '+r.error)});draw()}
 function draw(){$('#msgs').innerHTML=hist.map(m=>`<div class="m ${m.role=='user'?'u':'b'}">${esc(m.content)}</div>`).join('');scrollTo(0,document.body.scrollHeight)}
 $('#q').addEventListener('keydown',e=>{if(e.key==='Enter')ask()});
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button,.tab').forEach(x=>x.classList.remove('a'));b.classList.add('a');$('#t-'+b.dataset.t).classList.add('a');if(b.dataset.t=='clips')loadClips()});
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button,.tab').forEach(x=>x.classList.remove('a'));b.classList.add('a');$('#t-'+b.dataset.t).classList.add('a');if(b.dataset.t=='clips')loadClips();if(b.dataset.t=='pt')loadPt();if(b.dataset.t=='coach')loadCoach()});
 load();setInterval(load,4000);
 </script></body></html>"""
 
@@ -237,6 +292,10 @@ class Handler(BaseHTTPRequestHandler):
                                                if k in TOGGLES}})
         if path == "/api/clips":
             return self.send(200, clips())
+        if path == "/api/pt":
+            return self.send(200, pt_data())
+        if path == "/api/coach":
+            return self.send(200, coach_data())
         if path == "/clip":
             base = os.path.realpath(os.path.join(record_dir(), "Klipp"))
             p = os.path.realpath(os.path.join(base, q.get("f", [""])[0]))

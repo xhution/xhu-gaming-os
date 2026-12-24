@@ -601,7 +601,7 @@ def cmd_plan(as_json=False):
     for g in ("cs2", "dota2"):
         pr = progress(g)
         if pr["matches"]:
-            out[g] = {"progress": {k: v for k, v in pr.items() if k != "series"} | {"series": {k: {x: v[x] for x in ("label", "recent", "change")} for k, v in pr["series"].items()}},
+            out[g] = {"progress": {k: v for k, v in pr.items() if k != "series"} | {"series": {k: {x: v[x] for x in ("label", "recent", "change", "better_high")} for k, v in pr["series"].items()}},
                       "plan": training_plan(pr)}
     if as_json:
         print(json.dumps(out, ensure_ascii=False, indent=1))
