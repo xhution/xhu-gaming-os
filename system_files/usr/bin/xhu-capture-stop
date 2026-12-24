@@ -1,0 +1,5 @@
+#!/bin/bash
+# Avslutar pågående inspelning eller stream direkt (används av xhu Overlay).
+RUN="${XDG_RUNTIME_DIR:-/tmp}/xhu-gamewatch"
+[ -f "$RUN/capture.pid" ] || { notify-send -a "xhu gaming OS" "Ingen inspelning eller stream pågår" "" 2>/dev/null; exit 0; }
+touch "$RUN/stop-request"

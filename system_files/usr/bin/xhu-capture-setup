@@ -276,6 +276,7 @@ class Setup(QWidget):
         self.quality_f.setVisible(rec)
         self.bitrate_f.setVisible(not rec)
         self.replay_f.setVisible(rep)
+        self.keep_f.setVisible(self.mode() == "stream")
         self.settings_page.header.set_total(3 if self.mode() == "record" else 2)
         self.next2.setText("Nästa" if self.mode() == "record" else "Spara")
         self.stack.setCurrentIndex(1)
@@ -360,6 +361,11 @@ class Setup(QWidget):
                                 self.conf.get("XHU_REPLAY_SECS", "60"))
         self.replay_f = field("REPLAY SPARAR DE SENASTE", self.replay_len)
         grid.addWidget(self.replay_f, 2, 0)
+        self.keep = combo([("0", "Nej – avsluta när spelet stängs"), ("5", "Ja, vänta 5 min på nästa spel"),
+                           ("10", "Ja, vänta 10 min på nästa spel"), ("20", "Ja, vänta 20 min"), ("60", "Ja, vänta 1 timme")],
+                          self.conf.get("XHU_STREAM_KEEP", "10"))
+        self.keep_f = field("FORTSÄTT STREAMA NÄR DU BYTER SPEL", self.keep)
+        grid.addWidget(self.keep_f, 2, 1)
         body.addLayout(grid)
 
         # Val
@@ -518,6 +524,7 @@ class Setup(QWidget):
         vals = {
             "XHU_CAPTURE_MODE": mode,
             "XHU_REPLAY_SECS": self.replay_len.currentData() or "60",
+            "XHU_STREAM_KEEP": self.keep.currentData() or "10",
             "XHU_CAPTURE_AUTO": "yes" if self.t_auto.isChecked() else "no",
             "XHU_RECORD_DIR": self.dir_edit.text().strip() or default_videos(),
             "XHU_STREAM_PLATFORM": getattr(self, "platform", "twitch"),
@@ -591,6 +598,8 @@ class Setup(QWidget):
         elif v["XHU_CAPTURE_MODE"] == "stream":
             self.done_title.setText("Streaming är på!")
             text = f"{PLATFORMS[v['XHU_STREAM_PLATFORM']][0]} · {codec} · {res} · {v['XHU_FPS']} bilder/s"
+            if v["XHU_STREAM_KEEP"] != "0":
+                text += f"\nByter du spel fortsätter streamen – den väntar {v['XHU_STREAM_KEEP']} min på nästa spel."
         else:
             self.done_title.setText("Inget spelas in")
             text = "Du kan slå på inspelning eller streaming när som helst med 'Inspelning & streaming' i menyn."

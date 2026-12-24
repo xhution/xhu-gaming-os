@@ -54,7 +54,7 @@ def session():
         started = os.path.getmtime(os.path.join(RUN, "game"))
     except OSError:
         pass
-    mode = read(os.path.join(RUN, "capture.mode"))
+    mode = read(os.path.join(RUN, "capture.mode")) if os.path.exists(os.path.join(RUN, "capture.pid")) else ""
     try:
         rec_since = float(read(os.path.join(RUN, "capture.since"), "0") or 0)
     except ValueError:
@@ -320,6 +320,9 @@ def gui():
             self.b_rec = QPushButton()
             self.b_rec.clicked.connect(lambda: self.toggle("inspelning"))
             r.addWidget(self.b_rec)
+            self.b_stop = QPushButton("■ Avsluta")
+            self.b_stop.clicked.connect(lambda: (sh([f"{BIN}/xhu-capture-stop"]), self.flash("Avslutas …"), QTimer.singleShot(3000, lambda: self.refresh(False))))
+            r.addWidget(self.b_stop)
             v.addLayout(r)
             v.addStretch(1)
             grid.addWidget(c, 0, 0)
@@ -474,6 +477,8 @@ def gui():
             else:
                 self.s_rec.setText("<span style='color:#666'>●</span> Ingen inspelning")
             self.s_hl.setText(f"{s.get('highlights', 0)} höjdpunkter · {s.get('marks', 0)} egna markeringar")
+            self.b_stop.setVisible(bool(rec))
+            self.b_stop.setText("■ Avsluta stream" if rec == "stream" else "■ Stoppa inspelning")
             t = d.get("toggles") or {}
             on = (t.get("inspelning") or {}).get("on")
             self.b_rec.setText("Auto-inspelning: på" if on else "Auto-inspelning: av")

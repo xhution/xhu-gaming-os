@@ -22,7 +22,7 @@ load_conf() {
   XHU_STREAM_URL="" XHU_STREAM_KEY="" XHU_CODEC=h264 XHU_RES=original XHU_FPS=60
   XHU_QUALITY=very_high XHU_STREAM_BITRATE=6000 XHU_MIC=no
   XHU_AI_STOP_ON_GAME=yes XHU_AI_RESTART_AFTER_GAME=no XHU_GAME_PATTERNS=""
-  XHU_REPLAY_SECS=60 XHU_CHAT_LOWPRIO=yes XHU_AUTOCLIP=yes XHU_CLIP_MONTAGE=yes XHU_CLIP_VERTICAL=yes XHU_CLIP_YOUTUBE=no
+  XHU_REPLAY_SECS=60 XHU_STREAM_KEEP=10 XHU_CHAT_LOWPRIO=yes XHU_AUTOCLIP=yes XHU_CLIP_MONTAGE=yes XHU_CLIP_VERTICAL=yes XHU_CLIP_YOUTUBE=no
   # shellcheck disable=SC1090
   [ -f "$CONF" ] && . "$CONF"
 }
@@ -108,6 +108,13 @@ start_capture() {
   local name="$1" out
   [ "$XHU_CAPTURE_AUTO" = "yes" ] || return
   case "$XHU_CAPTURE_MODE" in record|stream|replay) ;; *) return ;; esac
+  # Streamen pågår redan (du bytte spel) – fortsätt i samma stream
+  if [ "$(cat "$STATE_DIR/capture.mode" 2>/dev/null)" = "stream" ] && kill -0 "$(cat "$STATE_DIR/capture.pid" 2>/dev/null)" 2>/dev/null; then
+    rm -f "$STATE_DIR/stream.grace"
+    log "Streamen fortsätter med $name"
+    notify "◉ Streamen fortsätter" "Nu med $name." xhu-capture
+    return
+  fi
   if ! command -v gpu-screen-recorder >/dev/null; then
     notify "Inspelning saknas" "gpu-screen-recorder är inte installerat." ; return
   fi
@@ -232,14 +239,20 @@ game_ended() {
   log "Spel slutade: $1"
   chat_priority 100
   rm -f "$STATE_DIR/game" "$STATE_DIR/game.id"
-  stop_capture
+  if [ "$(cat "$STATE_DIR/capture.mode" 2>/dev/null)" = "stream" ] && [ "${XHU_STREAM_KEEP:-0}" -gt 0 ] 2>/dev/null; then
+    # Låt streamen leva vidare en stund så att du hinner byta spel utan att gå offline
+    echo $(( $(date +%s) + XHU_STREAM_KEEP * 60 )) > "$STATE_DIR/stream.grace"
+    notify "◉ Streamen fortsätter" "Starta nästa spel inom $XHU_STREAM_KEEP min, annars avslutas streamen. Avsluta direkt: Meta+Alt+O → Avsluta stream." xhu-capture
+  else
+    stop_capture
+  fi
   if [ "$XHU_AI_RESTART_AFTER_GAME" = "yes" ] && [ -f "$STATE_DIR/ai-was-on" ]; then
     /usr/bin/xhu-ai-start
   fi
   rm -f "$STATE_DIR/ai-was-on"
 }
 
-trap 'stop_capture; rm -f "$STATE_DIR/game"; exit 0' TERM INT
+trap 'stop_capture; rm -f "$STATE_DIR/game" "$STATE_DIR/stream.grace"; exit 0' TERM INT
 
 CURRENT=""
 CURRENT_NAME=""
@@ -255,6 +268,14 @@ while true; do
   elif [ -z "$gid" ] && [ -n "$CURRENT" ]; then
     game_ended "$CURRENT_NAME"
     CURRENT=""; CURRENT_NAME=""
+  fi
+  # streamen väntar på nästa spel – avsluta när tiden gått ut
+  if [ -z "$CURRENT" ] && [ -f "$STATE_DIR/stream.grace" ] && [ "$(date +%s)" -ge "$(cat "$STATE_DIR/stream.grace")" ]; then
+    rm -f "$STATE_DIR/stream.grace"; stop_capture
+  fi
+  # Avsluta-knapp (xhu Overlay / xhu-capture-stop)
+  if [ -f "$STATE_DIR/stop-request" ]; then
+    rm -f "$STATE_DIR/stop-request" "$STATE_DIR/stream.grace"; stop_capture
   fi
   sleep "$INTERVAL"
 done

@@ -245,3 +245,9 @@ Välj **Spela in** i xhu Media → Inspelning och streaming, så spelas hela spe
 - Är hela sessionen en enda match tar matchfilen ingen extra plats på disken.
 - Matcher kortare än 5 minuter, till exempel warmup eller när du lämnat direkt, sparas inte separat.
 - Både hela inspelningar och hela matcher syns i **xhu Media**.
+
+## Streama när du byter spel
+När du streamar och stänger ett spel fortsätter streamen i 10 minuter, så att du hinner starta nästa spel utan att gå offline. Startar nästa spel inom tiden fortsätter samma stream. Annars avslutas den.
+- Väntetiden ställer du in under xhu Media → Inspelning och streaming: 0 minuter, 5 minuter, 10 minuter, 20 minuter eller 1 timme.
+- **Avsluta direkt:** tryck Meta+Alt+O och välj **■ Avsluta stream**.
+- Medan du byter spel ser tittarna ditt skrivbord.
