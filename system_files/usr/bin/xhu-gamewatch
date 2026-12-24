@@ -22,7 +22,7 @@ load_conf() {
   XHU_STREAM_URL="" XHU_STREAM_KEY="" XHU_CODEC=h264 XHU_RES=original XHU_FPS=60
   XHU_QUALITY=very_high XHU_STREAM_BITRATE=6000 XHU_MIC=no
   XHU_AI_STOP_ON_GAME=yes XHU_AI_RESTART_AFTER_GAME=no XHU_GAME_PATTERNS=""
-  XHU_REPLAY_SECS=60 XHU_STREAM_KEEP=10 XHU_CHAT_LOWPRIO=yes XHU_AUTOCLIP=yes XHU_CLIP_MONTAGE=yes XHU_CLIP_VERTICAL=yes XHU_CLIP_YOUTUBE=no
+  XHU_REPLAY_SECS=60 XHU_STREAM_KEEP=10 XHU_STREAM_BRB=1 XHU_CHAT_LOWPRIO=yes XHU_AUTOCLIP=yes XHU_CLIP_MONTAGE=yes XHU_CLIP_VERTICAL=yes XHU_CLIP_YOUTUBE=no
   # shellcheck disable=SC1090
   [ -f "$CONF" ] && . "$CONF"
 }
@@ -242,6 +242,10 @@ game_ended() {
   if [ "$(cat "$STATE_DIR/capture.mode" 2>/dev/null)" = "stream" ] && [ "${XHU_STREAM_KEEP:-0}" -gt 0 ] 2>/dev/null; then
     # Låt streamen leva vidare en stund så att du hinner byta spel utan att gå offline
     echo $(( $(date +%s) + XHU_STREAM_KEEP * 60 )) > "$STATE_DIR/stream.grace"
+    # Visa xhu-loggan för tittarna i stället för skrivbordet
+    if [ "${XHU_STREAM_BRB:-1}" = "1" ] && command -v xhu-stream-brb >/dev/null; then
+      pgrep -f "xhu-stream-brb" >/dev/null || setsid xhu-stream-brb >/dev/null 2>&1 &
+    fi
     notify "◉ Streamen fortsätter" "Starta nästa spel inom $XHU_STREAM_KEEP min, annars avslutas streamen. Avsluta direkt: Meta+Alt+O → Avsluta stream." xhu-capture
   else
     stop_capture

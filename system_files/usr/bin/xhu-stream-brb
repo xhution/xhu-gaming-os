@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""xhu paus-skärm för streamen – visas när inget spel är igång.
+
+Tittarna ser xhu gaming-loggan, "Snart tillbaka" och en klocka i stället för ditt skrivbord.
+På samma skärm väljer du nästa spel; när det startar stängs paus-skärmen av sig själv.
+Esc döljer den (då syns skrivbordet i streamen).
+"""
+import glob
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xhu-gamewatch")
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+LIME = "#BFFF00"
+STEAM = [os.path.join(HOME, ".local/share/Steam"), os.path.join(HOME, ".steam/steam")]
+SKIP = re.compile(r"proton|steam linux runtime|steamworks|redistributable|soundtrack|dedicated server|sdk", re.I)
+
+
+def recent_games(n=6):
+    """Senast spelade Steam-spel (namn och omslagsbild)."""
+    seen, out = set(), []
+    manifests = []
+    for root in STEAM:
+        for lib in [os.path.join(root, "steamapps")] + glob.glob(os.path.join(root, "steamapps", "..", "*", "steamapps")):
+            manifests += glob.glob(os.path.join(lib, "appmanifest_*.acf"))
+    vdf = os.path.join(STEAM[0], "steamapps/libraryfolders.vdf")
+    try:
+        for path in re.findall(r'"path"\s+"([^"]+)"', open(vdf, encoding="utf-8", errors="ignore").read()):
+            manifests += glob.glob(os.path.join(path, "steamapps", "appmanifest_*.acf"))
+    except OSError:
+        pass
+    items = []
+    for m in set(manifests):
+        try:
+            txt = open(m, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        aid = re.search(r'"appid"\s+"(\d+)"', txt)
+        name = re.search(r'"name"\s+"([^"]+)"', txt)
+        last = re.search(r'"LastPlayed"\s+"(\d+)"', txt)
+        if not aid or not name or SKIP.search(name.group(1)):
+            continue
+        items.append((int(last.group(1)) if last else 0, aid.group(1), name.group(1)))
+    for last, aid, name in sorted(items, reverse=True):
+        if aid in seen:
+            continue
+        seen.add(aid)
+        img = None
+        for root in STEAM:
+            for cand in (f"appcache/librarycache/{aid}/header.jpg", f"appcache/librarycache/{aid}_header.jpg",
+                         f"appcache/librarycache/{aid}/library_header.jpg"):
+                p = os.path.join(root, cand)
+                if os.path.exists(p):
+                    img = p
+                    break
+            if img:
+                break
+        out.append({"appid": aid, "name": name, "img": img})
+        if len(out) >= n:
+            break
+    return out
+
+
+def main():
+    from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+    from PyQt6.QtGui import QColor, QFont, QPainter, QPixmap, QRadialGradient
+    from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+    app = QApplication(sys.argv)
+    app.setDesktopFileName("xhu-stream-brb")
+    logo = QPixmap(LOGO)
+
+    class Card(QPushButton):
+        def __init__(self, g):
+            super().__init__()
+            self.setFixedSize(276, 150)
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.g = g
+            self.pm = QPixmap(g["img"]) if g.get("img") else QPixmap()
+            self.clicked.connect(self.launch)
+
+        def launch(self):
+            subprocess.Popen(["xdg-open", f"steam://rungameid/{self.g['appid']}"], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.window().starting(self.g["name"])
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+            p.setPen(QColor(LIME if self.underMouse() else "#2a2a2a"))
+            p.setBrush(QColor("#111"))
+            p.drawRoundedRect(r, 12, 12)
+            if not self.pm.isNull():
+                img = self.pm.scaled(int(r.width()) - 8, 96, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+                p.drawPixmap(int(r.x()) + 4, int(r.y()) + 4, img, 0, 0, int(r.width()) - 8, 96)
+            p.setPen(QColor("#f0f0f0"))
+            p.setFont(QFont("Inter", 12, QFont.Weight.Bold))
+            p.drawText(QRectF(r.x() + 10, r.y() + 104, r.width() - 20, 36), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                       self.fontMetrics().elidedText(self.g["name"], Qt.TextElideMode.ElideRight, int(r.width()) - 20))
+            p.end()
+
+    class BRB(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("xhu – Snart tillbaka")
+            self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+            self.t0 = time.time()
+            self.msg = ""
+            v = QVBoxLayout(self)
+            v.setContentsMargins(60, 40, 60, 40)
+            v.addStretch(1)
+            bottom = QVBoxLayout()
+            self.head = QLabel("NÄSTA SPEL")
+            self.head.setStyleSheet(f"color:{LIME}; font: 900 13px Inter; letter-spacing: 3px; background: transparent;")
+            bottom.addWidget(self.head, 0, Qt.AlignmentFlag.AlignHCenter)
+            row = QHBoxLayout()
+            row.setSpacing(14)
+            row.addStretch(1)
+            for g in recent_games():
+                row.addWidget(Card(g))
+            row.addStretch(1)
+            bottom.addLayout(row)
+            btns = QHBoxLayout()
+            btns.addStretch(1)
+            for text, fn in (("Dölj (Esc)", self.close), ("■ Avsluta stream", self.end_stream)):
+                b = QPushButton(text)
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.setStyleSheet("QPushButton { background:#151515; color:#bbb; border:1px solid #2a2a2a; border-radius:10px; padding:8px 16px; font: 600 12px Inter; }"
+                                f"QPushButton:hover {{ border-color:{LIME}; color:#fff; }}")
+                b.clicked.connect(fn)
+                btns.addWidget(b)
+            btns.addStretch(1)
+            bottom.addSpacing(12)
+            bottom.addLayout(btns)
+            v.addLayout(bottom)
+            QTimer(self, timeout=self.update, interval=40).start()
+            QTimer(self, timeout=self.check, interval=1500).start()
+
+        def starting(self, name):
+            self.msg = f"Startar {name} …"
+
+        def end_stream(self):
+            open(os.path.join(RUN, "stop-request"), "w").close()
+            self.close()
+
+        def check(self):
+            # stäng när ett spel har startat eller streamen är slut
+            if os.path.exists(os.path.join(RUN, "game")) or not os.path.exists(os.path.join(RUN, "capture.pid")):
+                self.close()
+
+        def keyPressEvent(self, e):
+            if e.key() == Qt.Key.Key_Escape:
+                self.close()
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            W, H = self.width(), self.height()
+            p.fillRect(self.rect(), QColor("#050505"))
+            t = time.time() - self.t0
+            # rutnät i bakgrunden
+            p.setPen(QColor(191, 255, 0, 14))
+            step = 64
+            off = (t * 12) % step
+            for x in range(int(-step + off), W, step):
+                p.drawLine(x, 0, x, H)
+            for y in range(int(-step + off), H, step):
+                p.drawLine(0, y, W, y)
+            # glöd bakom loggan
+            cx, cy = W / 2, H * 0.36
+            pulse = 0.5 + 0.5 * math.sin(t * 1.6)
+            g = QRadialGradient(QPointF(cx, cy), 330 + 40 * pulse)
+            g.setColorAt(0, QColor(191, 255, 0, int(60 + 40 * pulse)))
+            g.setColorAt(1, QColor(191, 255, 0, 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(g)
+            p.drawEllipse(QPointF(cx, cy), 380, 380)
+            if not logo.isNull():
+                size = int(min(W, H) * 0.34 * (1 + 0.015 * math.sin(t * 1.6)))
+                img = logo.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                p.drawPixmap(int(cx - img.width() / 2), int(cy - img.height() / 2), img)
+            p.setPen(QColor("#ffffff"))
+            p.setFont(QFont("Inter", 46, QFont.Weight.Black))
+            p.drawText(QRectF(0, cy + min(W, H) * 0.19, W, 70), Qt.AlignmentFlag.AlignCenter, "SNART TILLBAKA")
+            p.setPen(QColor(LIME))
+            p.setFont(QFont("Inter", 17, QFont.Weight.Bold))
+            dots = "." * (1 + int(t * 2) % 3)
+            p.drawText(QRectF(0, cy + min(W, H) * 0.19 + 70, W, 40), Qt.AlignmentFlag.AlignCenter,
+                       self.msg or f"Byter spel{dots}")
+            p.setPen(QColor("#8a8a8a"))
+            p.setFont(QFont("Inter", 14, QFont.Weight.Bold))
+            p.drawText(QRectF(40, 30, W - 80, 30), Qt.AlignmentFlag.AlignLeft, "XHU GAMING OS")
+            p.drawText(QRectF(40, 30, W - 80, 30), Qt.AlignmentFlag.AlignRight, time.strftime("%H:%M"))
+            try:
+                left = int(open(os.path.join(RUN, "stream.grace")).read()) - time.time()
+                if left > 0:
+                    p.setFont(QFont("Inter", 12))
+                    p.drawText(QRectF(40, 58, W - 80, 24), Qt.AlignmentFlag.AlignRight, f"streamen pausar om {int(left // 60)}:{int(left % 60):02d}")
+            except (OSError, ValueError):
+                pass
+            p.end()
+
+    w = BRB()
+    w.showFullScreen()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    if "--list" in sys.argv:
+        for g in recent_games():
+            print(g)
+    else:
+        main()

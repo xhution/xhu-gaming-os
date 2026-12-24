@@ -277,6 +277,7 @@ class Setup(QWidget):
         self.bitrate_f.setVisible(not rec)
         self.replay_f.setVisible(rep)
         self.keep_f.setVisible(self.mode() == "stream")
+        self.brb_f.setVisible(self.mode() == "stream")
         self.settings_page.header.set_total(3 if self.mode() == "record" else 2)
         self.next2.setText("Nästa" if self.mode() == "record" else "Spara")
         self.stack.setCurrentIndex(1)
@@ -366,6 +367,10 @@ class Setup(QWidget):
                           self.conf.get("XHU_STREAM_KEEP", "10"))
         self.keep_f = field("FORTSÄTT STREAMA NÄR DU BYTER SPEL", self.keep)
         grid.addWidget(self.keep_f, 2, 1)
+        self.brb = combo([("1", "Ja – visa xhu-loggan \"Snart tillbaka\""), ("0", "Nej – visa skrivbordet")],
+                         self.conf.get("XHU_STREAM_BRB", "1"))
+        self.brb_f = field("MELLAN SPELEN SER TITTARNA", self.brb)
+        grid.addWidget(self.brb_f, 3, 1)
         body.addLayout(grid)
 
         # Val
@@ -525,6 +530,7 @@ class Setup(QWidget):
             "XHU_CAPTURE_MODE": mode,
             "XHU_REPLAY_SECS": self.replay_len.currentData() or "60",
             "XHU_STREAM_KEEP": self.keep.currentData() or "10",
+            "XHU_STREAM_BRB": self.brb.currentData() or "1",
             "XHU_CAPTURE_AUTO": "yes" if self.t_auto.isChecked() else "no",
             "XHU_RECORD_DIR": self.dir_edit.text().strip() or default_videos(),
             "XHU_STREAM_PLATFORM": getattr(self, "platform", "twitch"),
@@ -600,6 +606,8 @@ class Setup(QWidget):
             text = f"{PLATFORMS[v['XHU_STREAM_PLATFORM']][0]} · {codec} · {res} · {v['XHU_FPS']} bilder/s"
             if v["XHU_STREAM_KEEP"] != "0":
                 text += f"\nByter du spel fortsätter streamen – den väntar {v['XHU_STREAM_KEEP']} min på nästa spel."
+                if v["XHU_STREAM_BRB"] == "1":
+                    text += " Tittarna ser xhu-loggan under tiden."
         else:
             self.done_title.setText("Inget spelas in")
             text = "Du kan slå på inspelning eller streaming när som helst med 'Inspelning & streaming' i menyn."

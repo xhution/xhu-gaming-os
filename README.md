@@ -250,4 +250,4 @@ Välj **Spela in** i xhu Media → Inspelning och streaming, så spelas hela spe
 När du streamar och stänger ett spel fortsätter streamen i 10 minuter, så att du hinner starta nästa spel utan att gå offline. Startar nästa spel inom tiden fortsätter samma stream. Annars avslutas den.
 - Väntetiden ställer du in under xhu Media → Inspelning och streaming: 0 minuter, 5 minuter, 10 minuter, 20 minuter eller 1 timme.
 - **Avsluta direkt:** tryck Meta+Alt+O och välj **■ Avsluta stream**.
-- Medan du byter spel ser tittarna ditt skrivbord.
+- Medan du byter spel ser tittarna en "Snart tillbaka"-skärm med xhu-loggan i stället för ditt skrivbord. På den skärmen väljer du nästa spel. Den går att stänga av i inställningarna.
