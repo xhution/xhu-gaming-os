@@ -23,21 +23,45 @@ NAME = "xhu-cs2"
 LIME = "#BFFF00"
 LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
 
-MODES = {   # namn: (miljövariabler, extra argument)
-    "Competitive (5v5)": ({"CS2_GAMEALIAS": "competitive"}, ""),
-    "Wingman (2v2)": ({"CS2_GAMEALIAS": "wingman"}, ""),
-    "Casual": ({"CS2_GAMEALIAS": "casual"}, ""),
-    "Deathmatch": ({"CS2_GAMEALIAS": "deathmatch"}, ""),
-    "Övning (oändligt med pengar och ammo)": (
-        {"CS2_GAMETYPE": "0", "CS2_GAMEMODE": "1", "CS2_CHEATS": "1"},
-        "+sv_infinite_ammo 1 +mp_buy_anywhere 1 +mp_buytime 9999 +mp_maxmoney 60000 +mp_startmoney 60000 "
-        "+mp_freezetime 0 +mp_roundtime_defuse 60 +mp_warmup_end +bot_kick"),
+# Lägen – samma profiler som i CS2 Server Manager. "plugins" kräver CounterStrikeSharp.
+def _cv(*c):
+    return " ".join("+" + x for x in c)
+
+
+MODES = {
+    "Competitive (5v5)": {"env": {"CS2_GAMEALIAS": "competitive"}},
+    "Wingman (2v2)": {"env": {"CS2_GAMEALIAS": "wingman"}},
+    "Casual": {"env": {"CS2_GAMEALIAS": "casual"}},
+    "Deathmatch": {"env": {"CS2_GAMEALIAS": "deathmatch"}},
+    "AIM (Embrace AIM Loadouts)": {
+        "env": {"CS2_GAMETYPE": "0", "CS2_GAMEMODE": "1"}, "map": "de_mirage", "plugins": ["EmbraceAimLoadouts"],
+        "args": _cv("mp_roundtime 60", "mp_freezetime 3", "mp_buytime 0", "mp_respawn_on_death_ct 1",
+                    "mp_respawn_on_death_t 1", "mp_startmoney 0"),
+        "note": "Profilen i CS2 Server Manager använder kartan aim_ak-colt – lägg dess Workshop-ID nedan."},
+    "Duels 1v1 (CS2Duels)": {
+        "env": {"CS2_GAMETYPE": "0", "CS2_GAMEMODE": "1"}, "map": "de_mirage", "plugins": ["CS2Duels"],
+        "args": _cv("mp_ignore_round_win_conditions 1", "mp_respawn_on_death_ct 0", "mp_respawn_on_death_t 0",
+                    "mp_buytime 0", "mp_startmoney 0"),
+        "note": "Arenor hittas automatiskt. Egna arenor läggs i spelet med !duels_t och !duels_ct (admin)."},
+    "Headshot Only": {
+        "env": {"CS2_GAMETYPE": "1", "CS2_GAMEMODE": "2"}, "map": "de_dust2",
+        "args": _cv("mp_damage_headshot_only 1", "mp_respawn_on_death_ct 1", "mp_respawn_on_death_t 1")},
+    "USP Only": {
+        "env": {"CS2_GAMETYPE": "0", "CS2_GAMEMODE": "1"}, "map": "de_inferno",
+        "args": _cv("mp_t_default_secondary weapon_usp_silencer", "mp_ct_default_secondary weapon_usp_silencer",
+                    "mp_buytime 0")},
+    "Retake (CS2Retakes)": {
+        "env": {"CS2_GAMETYPE": "0", "CS2_GAMEMODE": "0"}, "map": "de_mirage", "plugins": ["RetakesPlugin"]},
+    "Övning (oändligt med pengar och ammo)": {
+        "env": {"CS2_GAMETYPE": "0", "CS2_GAMEMODE": "1", "CS2_CHEATS": "1"},
+        "args": "+sv_infinite_ammo 1 +mp_buy_anywhere 1 +mp_buytime 9999 +mp_maxmoney 60000 +mp_startmoney 60000 "
+                "+mp_freezetime 0 +mp_roundtime_defuse 60 +mp_warmup_end +bot_kick"},
 }
 MAPS = ["de_mirage", "de_inferno", "de_dust2", "de_nuke", "de_ancient", "de_anubis", "de_vertigo",
         "de_overpass", "de_train", "cs_office", "cs_italy"]
 DEFAULTS = {"name": "xhu CS2-server", "password": "", "mode": "Competitive (5v5)", "map": "de_mirage",
             "maxplayers": 10, "bots": 0, "bot_diff": 1, "lan": True, "token": "", "port": 27015,
-            "datadir": os.path.join(HOME, ".local/share/xhu/cs2-server"), "rcon": ""}
+            "datadir": os.path.join(HOME, ".local/share/xhu/cs2-server"), "rcon": "", "workshop": "", "mods": False}
 
 
 def load():
@@ -85,20 +109,138 @@ def lan_ip():
 
 
 def env_for(c):
-    mode_env, extra = MODES.get(c["mode"], MODES["Competitive (5v5)"])
+    m = MODES.get(c["mode"], MODES["Competitive (5v5)"])
+    mode_env, extra = m.get("env", {}), m.get("args", "")
     env = {"CS2_SERVERNAME": c["name"], "CS2_PW": c["password"], "CS2_RCONPW": c["rcon"],
            "CS2_MAXPLAYERS": str(c["maxplayers"]), "CS2_STARTMAP": c["map"], "CS2_PORT": str(c["port"]),
            "CS2_LAN": "1" if c["lan"] or not c["token"] else "0", "SRCDS_TOKEN": c["token"],
            "CS2_ADDITIONAL_ARGS": extra}
     env.update(mode_env)
+    if c.get("workshop"):
+        env["CS2_HOST_WORKSHOP_MAP"] = c["workshop"]
     if c["bots"]:
         env.update({"CS2_BOT_QUOTA": str(c["bots"]), "CS2_BOT_DIFFICULTY": str(c["bot_diff"]),
                     "CS2_BOT_QUOTA_MODE": "fill"})
     return env
 
 
+# ------------------------------------------------------------------ plugin-stöd (Metamod + CounterStrikeSharp)
+
+PRE_SH = """#!/bin/bash
+# xhu: aktivera Metamod efter varje CS2-uppdatering (skrivs över av xhu-cs2-server)
+GI=/home/steam/cs2-dedicated/game/csgo/gameinfo.gi
+if [ -d /home/steam/cs2-dedicated/game/csgo/addons/metamod ] && [ -f "$GI" ] && ! grep -q 'csgo/addons/metamod' "$GI"; then
+  sed -i '/Game_LowViolence/a\\\\t\\t\\tGame\\tcsgo/addons/metamod' "$GI"
+  echo "xhu: Metamod aktiverat i gameinfo.gi"
+fi
+"""
+
+
+def csgo_dir(c):
+    return os.path.join(c["datadir"], "game/csgo")
+
+
+def plugins_dir(c):
+    return os.path.join(csgo_dir(c), "addons/counterstrikesharp/plugins")
+
+
+def mods_installed(c):
+    return os.path.isdir(os.path.join(csgo_dir(c), "addons/metamod")) and \
+        os.path.isdir(os.path.join(csgo_dir(c), "addons/counterstrikesharp"))
+
+
+def installed_plugins(c):
+    try:
+        return sorted(d for d in os.listdir(plugins_dir(c)) if os.path.isdir(os.path.join(plugins_dir(c), d)))
+    except OSError:
+        return []
+
+
+def write_pre(c):
+    os.makedirs(c["datadir"], exist_ok=True)
+    p = os.path.join(c["datadir"], "pre.sh")
+    with open(p, "w") as fh:
+        fh.write(PRE_SH)
+    os.chmod(p, 0o755)
+
+
+def fetch(url, dest=None, accept=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "xhu-gaming-os", **({"Accept": accept} if accept else {})})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        data = r.read()
+    if dest:
+        with open(dest, "wb") as fh:
+            fh.write(data)
+    return data
+
+
+def install_mods(c, log=print):
+    """Laddar ner senaste Metamod 2.0 och CounterStrikeSharp (med .NET) till serverns csgo-mapp."""
+    import tarfile
+    import tempfile
+    import zipfile
+    d = csgo_dir(c)
+    if not os.path.isfile(os.path.join(d, "gameinfo.gi")):
+        return False, "Starta servern en gång först, så att CS2 hinner laddas ner."
+    with tempfile.TemporaryDirectory() as tmp:
+        log("Hämtar Metamod …")
+        name = fetch("https://mms.alliedmods.net/mmsdrop/2.0/mmsource-latest-linux").decode().strip()
+        mm = os.path.join(tmp, "mm.tar.gz")
+        fetch("https://mms.alliedmods.net/mmsdrop/2.0/" + name, mm)
+        with tarfile.open(mm) as t:
+            t.extractall(d, filter="data")
+        log("Hämtar CounterStrikeSharp …")
+        rel = json.loads(fetch("https://api.github.com/repos/roflmuffin/CounterStrikeSharp/releases/latest",
+                               accept="application/vnd.github+json"))
+        url = next((a["browser_download_url"] for a in rel.get("assets", [])
+                    if "with-runtime-linux" in a.get("name", "")), None)
+        if not url:
+            return False, "Hittade ingen CounterStrikeSharp-fil för Linux."
+        z = os.path.join(tmp, "css.zip")
+        fetch(url, z)
+        with zipfile.ZipFile(z) as zf:
+            zf.extractall(d)
+    os.makedirs(plugins_dir(c), exist_ok=True)
+    write_pre(c)
+    gi = os.path.join(d, "gameinfo.gi")
+    txt = open(gi, encoding="utf-8", errors="ignore").read()
+    if "csgo/addons/metamod" not in txt:
+        out = []
+        for line in txt.splitlines(keepends=True):
+            out.append(line)
+            if "Game_LowViolence" in line and not any("csgo/addons/metamod" in x for x in out):
+                out.append("\t\t\tGame\tcsgo/addons/metamod\n")
+        open(gi, "w", encoding="utf-8").write("".join(out))
+    return True, f"Metamod ({name}) och CounterStrikeSharp {rel.get('tag_name', '')} är installerade."
+
+
+def add_plugin(c, path):
+    """Lägger till ett plugin från en .zip eller en mapp (som innehåller pluginets .dll)."""
+    import shutil
+    import zipfile
+    dest = plugins_dir(c)
+    os.makedirs(dest, exist_ok=True)
+    if os.path.isdir(path):
+        target = os.path.join(dest, os.path.basename(path.rstrip("/")))
+        shutil.copytree(path, target, dirs_exist_ok=True)
+        return os.path.basename(target)
+    with zipfile.ZipFile(path) as zf:
+        names = zf.namelist()
+        # zip med addons/counterstrikesharp/plugins/X/... → packa upp i csgo-mappen
+        if any(n.startswith("addons/") for n in names):
+            zf.extractall(csgo_dir(c))
+        elif all("/" in n for n in names if not n.endswith("/")):
+            zf.extractall(dest)                       # zip med en toppmapp
+        else:
+            name = os.path.splitext(os.path.basename(path))[0]
+            zf.extractall(os.path.join(dest, name))   # lösa filer → egen mapp
+    return ", ".join(installed_plugins(c))
+
+
 def start(c):
     os.makedirs(c["datadir"], exist_ok=True)
+    if mods_installed(c):
+        write_pre(c)
     podman("rm", "-f", NAME, timeout=60)
     args = ["run", "-d", "--name", NAME, "--network", "host", "--userns", "keep-id:uid=1000,gid=1000",
             "-v", f"{c['datadir']}:/home/steam/cs2-dedicated:Z", "--stop-timeout", "30"]
@@ -162,7 +304,7 @@ def gui():
             super().__init__()
             self.c = load()
             self.setWindowTitle("xhu CS2-server")
-            self.resize(1000, 720)
+            self.resize(1040, 800)
             v = QVBoxLayout(self)
             v.setContentsMargins(22, 16, 22, 16)
             v.setSpacing(12)
@@ -236,6 +378,23 @@ def gui():
             dirrow.addWidget(self.dir, 1)
             dirrow.addWidget(pick)
             g.addLayout(dirrow, 4, 0, 1, 3)
+            self.workshop = QLineEdit(self.c.get("workshop", ""))
+            self.workshop.setPlaceholderText("Workshop-kartans ID (valfritt), t.ex. för aim_ak-colt")
+            g.addLayout(field("WORKSHOP-KARTA", self.workshop), 5, 0)
+            plug = QHBoxLayout()
+            self.plug_state = lbl("", "color:#bdbdbd; font-size:12px;")
+            self.mods_btn = QPushButton("Installera plugin-stöd")
+            self.mods_btn.setToolTip("Metamod + CounterStrikeSharp")
+            self.mods_btn.clicked.connect(self.do_mods)
+            addp = QPushButton("Lägg till plugin …")
+            addp.clicked.connect(self.do_add_plugin)
+            plug.addWidget(self.plug_state, 1)
+            plug.addWidget(self.mods_btn)
+            plug.addWidget(addp)
+            g.addLayout(field("PLUGINS (COUNTERSTRIKESHARP)", self._wrap(plug)), 5, 1, 1, 2)
+            self.mode_note = lbl("", "color:#8a8a8a; font-size:12px;")
+            g.addWidget(self.mode_note, 6, 0, 1, 3)
+            self.mode.currentTextChanged.connect(self.mode_changed)
             v.addWidget(box)
 
             conn = QHBoxLayout()
@@ -274,16 +433,75 @@ def gui():
             for w in (self.name, self.pw, self.token):
                 w.textChanged.connect(self.update_conn)
             self.update_conn()
+            self.mode_changed(self.mode.currentText(), set_map=False)
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.refresh)
             self.timer.start(3000)
             self.refresh()
 
+        def _wrap(self, layout):
+            w = QWidget()
+            layout.setContentsMargins(0, 0, 0, 0)
+            w.setLayout(layout)
+            return w
+
+        def mode_changed(self, name, set_map=True):
+            m = MODES.get(name, {})
+            if set_map and m.get("map"):
+                self.map.setCurrentText(m["map"])
+            need = m.get("plugins", [])
+            note = m.get("note", "")
+            if need:
+                have = installed_plugins(self.gather())
+                miss = [x for x in need if x not in have]
+                note = (f"Kräver pluginet {', '.join(need)}" +
+                        (f" – saknas, lägg till det med “Lägg till plugin”. " if miss else " ✓ ") + note)
+            self.mode_note.setText(note)
+            self.update_plugins()
+
+        def update_plugins(self):
+            c = self.gather()
+            if mods_installed(c):
+                pl = installed_plugins(c)
+                self.plug_state.setText("Plugin-stöd installerat · " + (", ".join(pl) if pl else "inga plugins än"))
+                self.mods_btn.setText("Uppdatera plugin-stöd")
+            else:
+                self.plug_state.setText("Plugin-stöd saknas (Metamod + CounterStrikeSharp)")
+
+        def do_mods(self):
+            self.status.setText("Hämtar Metamod och CounterStrikeSharp …")
+            QApplication.processEvents()
+            try:
+                ok, msg = install_mods(self.gather(), log=lambda t: (self.status.setText(t), QApplication.processEvents()))
+            except Exception as e:
+                ok, msg = False, f"Det gick inte: {e}"
+            self.status.setText(msg + (" Starta om servern." if ok else ""))
+            self.mode_changed(self.mode.currentText(), set_map=False)
+
+        def do_add_plugin(self):
+            if not mods_installed(self.gather()):
+                self.status.setText("Installera plugin-stöd först.")
+                return
+            f, _ = QFileDialog.getOpenFileName(self, "Välj pluginets .zip (t.ex. CS2Duels.zip eller EmbraceAimLoadouts.zip)",
+                                               os.path.expanduser("~/Downloads"), "Zip (*.zip)")
+            if not f:
+                d = QFileDialog.getExistingDirectory(self, "… eller välj pluginets mapp", os.path.expanduser("~"))
+                f = d or ""
+            if not f:
+                return
+            try:
+                add_plugin(self.gather(), f)
+                self.status.setText("Pluginet är tillagt. Starta om servern.")
+            except Exception as e:
+                self.status.setText(f"Kunde inte lägga till pluginet: {e}")
+            self.mode_changed(self.mode.currentText(), set_map=False)
+
         def gather(self):
             self.c.update(name=self.name.text().strip() or "xhu CS2-server", password=self.pw.text().strip(),
                           mode=self.mode.currentText(), map=self.map.currentText().strip() or "de_mirage",
                           maxplayers=self.maxp.value(), bots=self.bots.value(), bot_diff=self.diff.currentData(),
-                          lan=self.lan.isChecked(), token=self.token.text().strip())
+                          lan=self.lan.isChecked(), token=self.token.text().strip(),
+                          workshop=self.workshop.text().strip() if hasattr(self, "workshop") else self.c.get("workshop", ""))
             return self.c
 
         def update_conn(self, *_):

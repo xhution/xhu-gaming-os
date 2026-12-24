@@ -404,8 +404,10 @@ class Setup(QWidget):
         self.t_music = self.toggle("Musik från mappen Musik/xhu-montage", c.get("XHU_CLIP_MUSIC", "yes") == "yes")
         grid.addWidget(self.t_vertical, 1, 0)
         grid.addWidget(self.t_yt, 1, 1)
+        self.t_vision = self.toggle("AI väljer höjdpunkterna (andra spel än CS2/Dota)", c.get("XHU_CLIP_VISION", "yes") == "yes")
         grid.addWidget(self.t_intro, 2, 0)
         grid.addWidget(self.t_music, 2, 1)
+        grid.addWidget(self.t_vision, 3, 0, 1, 2)
         body.addLayout(grid)
 
         row = QHBoxLayout()
@@ -523,6 +525,7 @@ class Setup(QWidget):
             "XHU_CLIP_YOUTUBE": "yes" if self.t_yt.isChecked() else "no",
             "XHU_CLIP_INTRO": "yes" if self.t_intro.isChecked() else "no",
             "XHU_CLIP_MUSIC": "yes" if self.t_music.isChecked() else "no",
+            "XHU_CLIP_VISION": "yes" if self.t_vision.isChecked() else "no",
             "XHU_CLIP_BEFORE": self.c_before.currentData(),
             "XHU_CLIP_AFTER": self.c_after.currentData(),
             "XHU_CLIP_YT_PRIVACY": self.c_priv.currentData(),

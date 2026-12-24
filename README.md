@@ -127,6 +127,13 @@ Fönstret visar raden som kompisarna klistrar in i CS2-konsolen.
 
 Första starten laddar ner ungefär 40–60 GB. Knappen *Öppna brandväggen* öppnar portarna i datorn.
 
+**Plugins:** lägena *AIM (Embrace AIM Loadouts)*, *Duels 1v1 (CS2Duels)* och *Retake* använder CounterStrikeSharp-plugins.
+1. Starta servern en gång.
+2. Klicka *Installera plugin-stöd*. Då hämtas Metamod och CounterStrikeSharp, och Metamod slås på igen automatiskt efter varje CS2-uppdatering.
+3. Klicka *Lägg till plugin …* och välj pluginets `.zip` eller mapp.
+
+Workshop-kartor, till exempel aim_ak-colt, anger du med ID i fältet *Workshop-karta*.
+
 ## xhu Coach (CS2)
 
 Efter varje CS2-match analyserar xhu Coach din statistik runda för runda och ger dig tre konkreta saker att jobba på till nästa match. Du får en notis när analysen är klar. Öppna **xhu Coach** i menyn för att se rapporten.
@@ -138,6 +145,8 @@ Efter varje CS2-match analyserar xhu Coach din statistik runda för runda och ge
 - Har du lokal AI installerad kan du trycka **Fråga AI-coachen** för egna tips från AI:n.
 
 Starta om CS2 en gång efter installationen, så börjar spelet skicka sin statistik.
+
+**Dota 2:** xhu Coach analyserar också Dota 2-matcher, med KDA, GPM, XPM, last hits vid 10 min och tidiga dödsfall. Kills blir autoklipp. Dota 2 kräver startalternativet `-gamestateintegration`, och det lägger du till med ett klick i **xhu Spelprofiler** (bocka i *Dota 2: skicka statistik till xhu Coach*).
 
 ## PT-läge
 
@@ -162,7 +171,7 @@ När du spelar in klipper xhu gaming OS ut höjdpunkterna automatiskt när spele
 Klippen hamnar i `<inspelningsmappen>/Klipp/<session>/`.
 
 - **CS2:** varje kill blir ett klipp (10 s före, 5 s efter). Kills nära varandra slås ihop, och 2K/3K/4K/ACE får högst prioritet. xhu lägger själv in CS2:s Game State Integration-fil. Starta om CS2 en gång efter första inloggningen.
-- **Andra spel:** de mest intensiva ögonblicken hittas i ljudet (skott, explosioner).
+- **Andra spel:** de mest intensiva ögonblicken hittas i ljudet (skott, explosioner). Har du lokal AI med en bildmodell (till exempel `gemma3:12b`) tittar AI:n på bilden vid varje kandidat och väljer de bästa: kills, clutchar, vinster. AI:n startas en stund efter spelet och stängs av igen.
 - **Meta+Alt+K** markerar ett eget klipp mitt i spelet.
 - **Montage.mp4:** de bästa klippen i ordning.
 - **Stående (TikTok, Instagram, Shorts):** de tre bästa klippen i 9:16 plus en färdig beskrivning med hashtags. TikTok och Instagram tillåter inte att man laddar upp automatiskt utan godkänd app, så de här klippen laddar du upp själv.

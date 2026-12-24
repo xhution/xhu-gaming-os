@@ -60,6 +60,28 @@ def coach_on():
     return True
 
 
+DOTA_CFG = f'''"xhu gaming OS coach"
+{{
+ "uri" "http://127.0.0.1:{PORT}/dota"
+ "timeout" "2.0"
+ "buffer" "0.5"
+ "throttle" "1.0"
+ "heartbeat" "30.0"
+ "auth"
+ {{
+   "token" "{TOKEN}"
+ }}
+ "data"
+ {{
+   "provider" "1"
+   "map" "1"
+   "player" "1"
+   "hero" "1"
+ }}
+}}
+'''
+
+
 def log(msg):
     print(f"[xhu-clipd] {msg}", flush=True)
 
@@ -115,6 +137,94 @@ def install_cs2_config():
             except OSError as e:
                 log(f"kunde inte skriva {path}: {e}")
     return done
+
+
+def install_dota_config():
+    for lib in steam_libraries():
+        cfg = os.path.join(lib, "steamapps/common/dota 2 beta/game/dota/cfg")
+        if not os.path.isdir(cfg):
+            continue
+        d = os.path.join(cfg, "gamestate_integration")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "gamestate_integration_xhu.cfg")
+        try:
+            if open(path, encoding="utf-8").read() == DOTA_CFG:
+                continue
+        except OSError:
+            pass
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(DOTA_CFG)
+            log(f"Dota 2-koppling installerad: {path}")
+        except OSError as e:
+            log(f"kunde inte skriva {path}: {e}")
+
+
+class DotaRecorder:
+    """Dota 2: statistik till xhu Coach och kills till autoklipp."""
+
+    def __init__(self):
+        self.match = None
+        self.file = None
+        self.last = {}
+        self.next_sample = 0
+        self.finished = False
+
+    def write(self, rec):
+        if not coach_on():
+            return
+        os.makedirs(COACH_DIR, exist_ok=True)
+        with open(self.file, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def update(self, data):
+        mp, pl, hero = data.get("map") or {}, data.get("player") or {}, data.get("hero") or {}
+        state = mp.get("game_state", "")
+        mid = str(mp.get("matchid") or "")
+        if not mid or mid == "0" or not pl:
+            return
+        clock = mp.get("clock_time", 0) or 0
+        if mid != self.match:
+            if state not in ("DOTA_GAMERULES_STATE_PRE_GAME", "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"):
+                return
+            self.match, self.finished, self.last, self.next_sample = mid, False, {}, 0
+            self.file = os.path.join(COACH_DIR, time.strftime("%Y-%m-%d_%H-%M-%S") + "_dota2.jsonl")
+            self.write({"type": "match", "game": "dota2", "t": time.time(), "map": "dota2", "matchid": mid,
+                        "hero": (hero.get("name") or "").replace("npc_dota_hero_", ""), "team": pl.get("team_name")})
+            log(f"coach: ny Dota 2-match {mid}")
+        if self.finished:
+            return
+        k, d = pl.get("kills", 0) or 0, pl.get("deaths", 0) or 0
+        if self.last:
+            for _ in range(max(0, k - self.last.get("k", k))):
+                write_event("kill", game="dota2", round_kills=min(5, max(1, pl.get("kill_streak", 1) or 1)))
+            for _ in range(max(0, d - self.last.get("d", d))):
+                self.write({"type": "death", "clock": clock})
+        if state == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" and clock >= self.next_sample:
+            self.write({"type": "sample", "clock": clock, "lh": pl.get("last_hits", 0), "dn": pl.get("denies", 0),
+                        "gpm": pl.get("gpm", 0), "xpm": pl.get("xpm", 0), "k": k, "d": d, "a": pl.get("assists", 0),
+                        "level": hero.get("level", 0), "nw": pl.get("gold", 0)})
+            self.next_sample = (int(clock // 60) + 1) * 60
+        self.last = {"k": k, "d": d}
+        if state == "DOTA_GAMERULES_STATE_POST_GAME":
+            win = mp.get("win_team")
+            self.write({"type": "end", "t": time.time(), "clock": clock, "won": bool(win and win == pl.get("team_name")),
+                        "k": k, "d": d, "a": pl.get("assists", 0), "lh": pl.get("last_hits", 0),
+                        "dn": pl.get("denies", 0), "gpm": pl.get("gpm", 0), "xpm": pl.get("xpm", 0),
+                        "level": hero.get("level", 0)})
+            self.finished = True
+            if not coach_on():
+                return
+            log("coach: Dota 2-matchen är slut – analyserar")
+            try:
+                import subprocess
+                subprocess.Popen(["/usr/bin/xhu-coach", "analyze", self.file, "--notify"],
+                                 start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError as e:
+                log(f"coach: {e}")
+
+
+DOTA = DotaRecorder()
 
 
 class CS2State:
@@ -283,6 +393,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if (data.get("auth") or {}).get("token") != TOKEN:
             return
+        if self.path.startswith("/dota") or str((data.get("provider") or {}).get("appid")) == "570":
+            try:
+                DOTA.update(data)          # kills går alltid till autoklipp; statistik bara om Coach är på
+            except Exception as e:
+                log(f"fel i Dota-data: {e}")
+            return
         try:
             CS2.update(data)
         except Exception as e:  # spelet ska aldrig kunna krascha tjänsten
@@ -301,6 +417,7 @@ def keep_config():
     while True:
         try:
             install_cs2_config()
+            install_dota_config()
         except Exception as e:
             log(f"CS2-koppling: {e}")
         time.sleep(300)

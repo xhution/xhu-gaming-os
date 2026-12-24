@@ -83,6 +83,13 @@ def side_stats(rounds):
 
 
 def analyze(path):
+    first = {}
+    try:
+        first = json.loads(open(path, encoding="utf-8").readline())
+    except (OSError, ValueError):
+        pass
+    if first.get("game") == "dota2":
+        return analyze_dota(path)
     head, rounds, end = load_match(path)
     if not rounds:
         return None
@@ -127,19 +134,103 @@ def analyze(path):
     return rep
 
 
-def history_avg(exclude=None, last=10):
+def fmt_clock(sec):
+    sec = int(sec or 0)
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+def analyze_dota(path):
+    head, samples, deaths, end = {}, [], [], {}
+    for line in open(path, encoding="utf-8"):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        t = r.get("type")
+        if t == "match":
+            head = r
+        elif t == "sample":
+            samples.append(r)
+        elif t == "death":
+            deaths.append(r.get("clock", 0))
+        elif t == "end":
+            end = r
+    last = end or (samples[-1] if samples else {})
+    if not last:
+        return None
+    mins = max(1, (last.get("clock") or (samples[-1]["clock"] if samples else 60)) / 60)
+    at10 = next((x for x in samples if x["clock"] >= 600), None)
+    k, d, a = last.get("k", 0), last.get("d", 0), last.get("a", 0)
+    rep = {
+        "game": "dota2", "file": os.path.basename(path), "map": "dota2", "hero": head.get("hero", ""),
+        "date": time.strftime("%Y-%m-%d %H:%M", time.localtime(head.get("t", os.path.getmtime(path)))),
+        "result": "Vinst" if end.get("won") else ("Förlust" if end else "Okänt"),
+        "score": [k, d], "duration": fmt_clock(last.get("clock", 0)),
+        "kills": k, "deaths": d, "assists": a, "kda": round((k + a) / max(1, d), 2),
+        "gpm": last.get("gpm", 0), "xpm": last.get("xpm", 0), "lh": last.get("lh", 0), "dn": last.get("dn", 0),
+        "lh10": at10["lh"] if at10 else None, "early_deaths": sum(1 for c in deaths if c < 600),
+        "lh_min": round(last.get("lh", 0) / mins, 1), "level": last.get("level", 0),
+        "curve": [{"clock": x["clock"], "gpm": x["gpm"], "lh": x["lh"]} for x in samples],
+    }
+    rep["kd"] = rep["kda"]
+    rep["history"] = history_avg(exclude=rep["file"], game="dota2")
+    rep["strength"], rep["tips"] = dota_tips(rep)
+    rep["ai_tips"] = []
+    return rep
+
+
+def dota_tips(r):
+    found = []
+    if r["lh10"] is not None and r["lh10"] < 45:
+        found.append(((45 - r["lh10"]) / 10, "Farma bättre i lanen",
+                      f"{r['lh10']} last hits vid 10 minuter – målet för en core är 50+. Kör 5 minuter last hits "
+                      "i Hero Demo före matchen och slå bara när kreepen har ett slag kvar."))
+    if r["early_deaths"] >= 3:
+        found.append((r["early_deaths"] / 1.5, "Färre tidiga dödsfall",
+                      f"Du dog {r['early_deaths']} gånger före 10 minuter. Kolla minikartan var femte sekund, "
+                      "backa när fiender saknas i lanen och köp observer-ward tidigt."))
+    if r["deaths"] >= 9 or (r["deaths"] > 0 and r["kda"] < 1.5):
+        found.append((r["deaths"] / 4, "Överlev längre",
+                      f"{r['deaths']} dödsfall och KDA {r['kda']}. Bär alltid en TP-scroll och gå inte in i fights "
+                      "före laget – den som dör först tappar både guld och tid."))
+    if r["gpm"] and r["gpm"] < 420 and r["level"] >= 10:
+        found.append(((420 - r["gpm"]) / 60, "Mer guld per minut",
+                      f"GPM {r['gpm']}. Använd tiden mellan fights: farma jungeln, stacka läger och var aldrig "
+                      "sysslolös – flytta dig mot nästa wave eller läger direkt."))
+    if r["xpm"] and r["xpm"] < 450 and r["level"] >= 10:
+        found.append(((450 - r["xpm"]) / 70, "Mer erfarenhet",
+                      f"XPM {r['xpm']}. Stå inom XP-räckvidd för waves och delta i fler fights, även som support."))
+    if r["lh"] > 30 and r["dn"] < 5:
+        found.append((1.0, "Denya mer",
+                      f"Bara {r['dn']} denies. Denya egna kreeps när de har lite liv – du tar XP och guld från fienden."))
+    found.sort(key=lambda x: -x[0])
+    tips = [{"title": t, "text": x} for _, t, x in found[:3]] or [
+        {"title": "Fortsätt så", "text": "Inga tydliga svagheter den här matchen. Jobba vidare med kartkoll och timing på fights."}]
+    if r["kda"] >= 4:
+        strength = f"KDA {r['kda']} – du är med i fights och överlever dem."
+    elif r["gpm"] >= 600:
+        strength = f"GPM {r['gpm']} – du farmar riktigt bra."
+    elif r["lh10"] and r["lh10"] >= 60:
+        strength = f"{r['lh10']} last hits vid 10 min – stark lane."
+    else:
+        strength = "Varje match ger data att bli bättre av – titta på utvecklingen nedan."
+    return strength, tips
+
+
+def history_avg(exclude=None, last=10, game="cs2"):
     reps = []
     for p in sorted(glob.glob(os.path.join(REPORTS, "*.json")))[-(last + 1):]:
         try:
             r = json.load(open(p, encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if r.get("file") != exclude:
+        if r.get("file") != exclude and r.get("game", "cs2") == game:
             reps.append(r)
     reps = reps[-last:]
     if not reps:
         return None
-    return {k: round(statistics.mean(r[k] for r in reps), 2) for k in ("kd", "adr", "hs_pct")} | {"matches": len(reps)}
+    keys = ("kda", "gpm", "xpm") if game == "dota2" else ("kd", "adr", "hs_pct")
+    return {k: round(statistics.mean(r.get(k) or 0 for r in reps), 2) for k in keys} | {"matches": len(reps)}
 
 
 def rule_tips(r):
@@ -228,10 +319,16 @@ def ai_tips(rep, timeout=180):
     model = pick_model(models)
     if not model:
         return None, "Lokal AI är inte igång eller saknar modeller."
-    summary = {k: rep[k] for k in ("map", "result", "score", "rounds", "kills", "deaths", "kd", "adr", "hs_pct",
-                                   "early_deaths", "zero_dmg", "flashed_deaths", "multikills", "ct", "t",
-                                   "eco_adr", "full_adr", "history")}
-    prompt = ("Du är en erfaren CS2-coach. Här är statistik från spelarens senaste match (JSON):\n"
+    if rep.get("game") == "dota2":
+        summary = {k: rep.get(k) for k in ("hero", "result", "duration", "kills", "deaths", "assists", "kda", "gpm",
+                                           "xpm", "lh", "dn", "lh10", "early_deaths", "level", "history")}
+        coach = "Dota 2-coach"
+    else:
+        summary = {k: rep[k] for k in ("map", "result", "score", "rounds", "kills", "deaths", "kd", "adr", "hs_pct",
+                                       "early_deaths", "zero_dmg", "flashed_deaths", "multikills", "ct", "t",
+                                       "eco_adr", "full_adr", "history")}
+        coach = "CS2-coach"
+    prompt = (f"Du är en erfaren {coach}. Här är statistik från spelarens senaste match (JSON):\n"
               f"{json.dumps(summary, ensure_ascii=False)}\n\n"
               "Ge exakt tre korta, konkreta tips på svenska som spelaren kan använda redan nästa match. "
               "Utgå från siffrorna och nämn dem. Svara bara som JSON: "
@@ -266,15 +363,19 @@ def cmd_analyze(path, notify=False):
     if not rep:
         print("Inga rundor att analysera.")
         return 1
-    if feature("XHU_COACH_AI") == "yes" and ollama_models():
+    if feature("XHU_COACH_AI", "yes") == "yes" and ollama_models():
         tips, _ = ai_tips(rep)
         if tips:
             rep["ai_tips"] = tips
     out = save_report(rep)
     print(out)
     if notify:
-        title = f"xhu Coach: {map_name(rep['map'])} {rep['score'][0]}–{rep['score'][1]}"
-        body = f"K/D {rep['kd']} · ADR {rep['adr']} · HS {rep['hs_pct']} %\nTips: {rep['tips'][0]['title']}"
+        if rep.get("game") == "dota2":
+            title = f"xhu Coach: Dota 2 – {rep['result']} ({rep['hero'].replace('_', ' ').title()})"
+            body = f"KDA {rep['kda']} · GPM {rep['gpm']} · {rep['lh']} LH\nTips: {rep['tips'][0]['title']}"
+        else:
+            title = f"xhu Coach: {map_name(rep['map'])} {rep['score'][0]}–{rep['score'][1]}"
+            body = f"K/D {rep['kd']} · ADR {rep['adr']} · HS {rep['hs_pct']} %\nTips: {rep['tips'][0]['title']}"
         try:
             act = subprocess.run(["notify-send", "-a", "xhu gaming OS", "-i", "xhu-coach",
                                   "-A", "open=Visa rapporten", title, body],
@@ -437,7 +538,10 @@ def gui(open_path=None):
             sel = 0
             for i, r in enumerate(self.reports):
                 color = LIME if r["result"] == "Vinst" else ("#ff6b6b" if r["result"] == "Förlust" else "#cccccc")
-                it = QListWidgetItem(f"{map_name(r['map'])}  {r['score'][0]}–{r['score'][1]}\n{r['date']}")
+                if r.get("game") == "dota2":
+                    it = QListWidgetItem(f"Dota 2 · {r.get('hero', '').replace('_', ' ').title()}  {r['result']}\n{r['date']}")
+                else:
+                    it = QListWidgetItem(f"{map_name(r['map'])}  {r['score'][0]}–{r['score'][1]}\n{r['date']}")
                 it.setForeground(QColor(color))
                 it.setData(Qt.ItemDataRole.UserRole, r)
                 self.list.addItem(it)
@@ -484,6 +588,8 @@ def gui(open_path=None):
         def show_report(self, r):
             self.cur = r
             self.clear()
+            if r.get("game") == "dota2":
+                return self.show_dota(r)
             res_color = LIME if r["result"] == "Vinst" else ("#ff6b6b" if r["result"] == "Förlust" else "#cccccc")
             top = QHBoxLayout()
             top.addWidget(lbl(f"{map_name(r['map'])} &nbsp;<span style='color:{res_color}'>{r['score'][0]}–{r['score'][1]} {r['result']}</span>",
@@ -539,10 +645,64 @@ def gui(open_path=None):
                     self.ai_btn.setEnabled(False)
                     self.ai_state.setText("Installera lokal AI (xhu AI – installation) för att få AI-tips.")
 
-            trend = [x for x in reversed(self.reports[:10])]
+            trend = [x for x in reversed(self.reports[:20]) if x.get("game", "cs2") == "cs2"][-10:]
             sp = QHBoxLayout()
             sp.addWidget(Spark([x["adr"] for x in trend], "ADR senaste matcherna"), 1)
             sp.addWidget(Spark([x["kd"] for x in trend], "K/D senaste matcherna"), 1)
+            self.bl.addLayout(sp)
+            self.bl.addStretch(1)
+
+        def show_dota(self, r):
+            res_color = LIME if r["result"] == "Vinst" else "#ff6b6b"
+            top = QHBoxLayout()
+            hero = r.get("hero", "").replace("_", " ").title() or "Dota 2"
+            top.addWidget(lbl(f"Dota 2 · {hero} &nbsp;<span style='color:{res_color}'>{r['result']}</span>",
+                              "font-size:24px; font-weight:800;"))
+            top.addStretch(1)
+            top.addWidget(lbl(f"{r['date']} · {r['duration']}", "color:#8a8a8a;"))
+            self.bl.addLayout(top)
+            hist = r.get("history") or {}
+
+            def cmp(key, val):
+                if not hist or key not in hist:
+                    return ""
+                d = val - hist[key]
+                return f"<span style='color:{'#8fd400' if d >= 0 else '#ff6b6b'}'>{'▲' if d > 0 else '▼'} snitt {hist[key]}</span>"
+            g = QGridLayout()
+            g.setSpacing(10)
+            g.addWidget(self.tile(f"{r['kills']}/{r['deaths']}/{r['assists']}", "K/D/A", f"KDA {r['kda']} " + cmp("kda", r["kda"])), 0, 0)
+            g.addWidget(self.tile(r["gpm"], "GPM (guld/min)", cmp("gpm", r["gpm"])), 0, 1)
+            g.addWidget(self.tile(r["xpm"], "XPM (erfarenhet/min)", cmp("xpm", r["xpm"])), 0, 2)
+            g.addWidget(self.tile(f"{r['lh']}/{r['dn']}", "Last hits/denies",
+                                  f"{r['lh10']} LH vid 10 min" if r.get("lh10") is not None else ""), 0, 3)
+            self.bl.addLayout(g)
+            if r.get("curve"):
+                self.bl.addWidget(Spark([x["gpm"] for x in r["curve"]], "GPM under matchen"))
+            self.bl.addWidget(lbl("Styrka", f"color:{LIME}; font-weight:700; margin-top:6px;"))
+            self.bl.addWidget(lbl(r["strength"], "color:#d8d8d8;", wrap=True))
+            self.bl.addWidget(lbl("Att jobba på till nästa match", "font-size:17px; font-weight:800; margin-top:6px;"))
+            for t in r["tips"]:
+                self.bl.addWidget(self.tip_box(t))
+            self.ai_box = QVBoxLayout()
+            self.bl.addLayout(self.ai_box)
+            if r.get("ai_tips"):
+                self.render_ai(r["ai_tips"])
+            else:
+                row = QHBoxLayout()
+                self.ai_btn = QPushButton("Fråga AI-coachen")
+                self.ai_btn.setObjectName("primary")
+                self.ai_btn.clicked.connect(self.ask_ai)
+                self.ai_state = lbl("Den lokala AI:n ger egna tips utifrån din statistik.", "color:#8a8a8a;")
+                row.addWidget(self.ai_btn)
+                row.addWidget(self.ai_state, 1)
+                self.ai_box.addLayout(row)
+                if not os.path.exists(os.path.join(HOME, ".config/containers/systemd/ollama.container")):
+                    self.ai_btn.setEnabled(False)
+                    self.ai_state.setText("Installera lokal AI (xhu AI – installation) för att få AI-tips.")
+            trend = [x for x in reversed(self.reports[:20]) if x.get("game") == "dota2"][-10:]
+            sp = QHBoxLayout()
+            sp.addWidget(Spark([x["gpm"] for x in trend], "GPM senaste matcherna"), 1)
+            sp.addWidget(Spark([x["kda"] for x in trend], "KDA senaste matcherna"), 1)
             self.bl.addLayout(sp)
             self.bl.addStretch(1)
 

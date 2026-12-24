@@ -174,6 +174,7 @@ PRESETS = {
     "Låg upplösning + FSR": dict(gamemode=True, mangohud=False, fps=0, nvidia=True, gamescope=True),
 }
 CS2_ARGS = "+fps_max 0"
+DOTA_ARGS = "-gamestateintegration"
 
 
 def build_options(p, appid, screen=(2560, 1440)):
@@ -203,6 +204,8 @@ def build_options(p, appid, screen=(2560, 1440)):
         wrap.append("mangohud")
     if appid == "730" and p.get("cs2"):
         args.append(CS2_ARGS)
+    if appid == "570" and p.get("dota"):
+        args.append(DOTA_ARGS)
     if p.get("extra"):
         args.append(p["extra"].strip())
     if not (env or wrap or args):
@@ -213,16 +216,16 @@ def build_options(p, appid, screen=(2560, 1440)):
 def parse_options(opt):
     p = dict(gamemode="gamemoderun" in opt, mangohud=False, fps=0, nvidia="PROTON_ENABLE_NVAPI=1" in opt,
              gamescope=opt.startswith("gamescope") or " gamescope " in f" {opt} ", bench="autostart_log=1" in opt,
-             cs2=CS2_ARGS in opt, extra="")
+             cs2=CS2_ARGS in opt, dota=DOTA_ARGS in opt, extra="")
     m = re.search(r"fps_limit=(\d+)|DXVK_FRAME_RATE=(\d+)", opt)
     if m:
         p["fps"] = int(m.group(1) or m.group(2))
     p["mangohud"] = "mangohud" in opt.split() and "no_display" not in opt
     if "%command%" in opt:
-        tail = opt.split("%command%", 1)[1].replace(CS2_ARGS, "").strip()
+        tail = opt.split("%command%", 1)[1].replace(CS2_ARGS, "").replace(DOTA_ARGS, "").strip()
         p["extra"] = tail
     elif opt.strip():
-        p["extra"] = opt.strip()
+        p["extra"] = opt.replace(DOTA_ARGS, "").strip()
     return p
 
 
@@ -353,7 +356,8 @@ def gui():
                      ("mangohud", "Visa FPS och temperaturer (MangoHud)"),
                      ("gamescope", "Spela i lägre upplösning, skala upp med FSR"),
                      ("bench", "Mät FPS i 60 sekunder nästa gång spelet startar"),
-                     ("cs2", "CS2: obegränsad FPS (+fps_max 0)")]
+                     ("cs2", "CS2: obegränsad FPS (+fps_max 0)"),
+                     ("dota", "Dota 2: skicka statistik till xhu Coach")]
             for i, (k, t) in enumerate(items):
                 c = QCheckBox(t)
                 c.stateChanged.connect(self.preview)
@@ -416,6 +420,9 @@ def gui():
             for k, c in self.cb.items():
                 c.setChecked(bool(p.get(k)))
             self.cb["cs2"].setVisible(appid == "730")
+            self.cb["dota"].setVisible(appid == "570")
+            if appid == "570" and not cur:
+                self.cb["dota"].setChecked(True)
             self.fps.setCurrentIndex(max(0, self.fps.findData(p.get("fps", 0))))
             self.extra.setText(p.get("extra", ""))
             self.loading = False
@@ -440,6 +447,7 @@ def gui():
                 if k in p:
                     c.setChecked(p[k])
             self.cb["cs2"].setChecked(self.appid == "730" and name == "Max FPS")
+            self.cb["dota"].setChecked(self.appid == "570")
             self.fps.setCurrentIndex(max(0, self.fps.findData(p["fps"])))
             self.loading = False
             self.preview()
