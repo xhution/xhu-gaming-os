@@ -205,3 +205,14 @@ xhu gaming OS levereras med **Vesktop**, en Discord-app som är lättare än den
 - På datorer som redan har xhu installerat hämtas Vesktop automatiskt vid nästa inloggning.
 - Vesktop får temat **xhu gaming** (svart och lime) första gången. Du kan stänga av det under Vencord → Themes.
 - **Medan du spelar** får Discord mindre CPU- och diskprioritet, så att spelet får datorkraften. Röst fungerar som vanligt. Stäng av det med `XHU_CHAT_LOWPRIO=no` i `~/.config/xhu/capture.conf`.
+
+## xhu Overlay (Meta+Alt+O)
+Tryck **Meta+Alt+O** mitt i spelet, så visas allt från xhu gaming OS ovanpå spelet:
+- **Session:** speltid, om inspelningen är igång, antal höjdpunkter, knappen *Markera klipp* och auto-inspelning av och på.
+- **PT-läge:** hälsopoäng, vatten, rörlighet och pauser. Där finns också +1 glas vatten och ett pass på 2 minuter.
+- **Datorn:** GPU-last, temperatur, effekt, VRAM, CPU och RAM. Starta eller stäng av AI, och öppna Spelprofiler.
+- **xhu Coach:** senaste matchen för spelet du spelar, tipset till nästa match, veckans fokus och veckans mål.
+- **Klipp och chatt:** de senaste klippen, xhu Media och Discord (Vesktop).
+- **Fråga xhu AI:** en kort spelfråga besvaras direkt, när lokal AI är igång.
+
+Overlayn startar först när du trycker på snabbtangenten och gör ingenting medan den är dold. Spela i *borderless* eller fönsterläge om overlayn inte syns ovanpå ett spel i exklusivt helskärmsläge.

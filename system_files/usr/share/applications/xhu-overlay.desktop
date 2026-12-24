@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Overlay
+Comment=Session, PT, Coach, klipp, Discord och AI ovanpå spelet (Meta+Alt+O)
+Exec=/usr/bin/xhu-overlay
+Icon=xhu-portal
+NoDisplay=true
+StartupNotify=false

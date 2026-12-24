@@ -1,6 +1,6 @@
 #!/bin/bash
 # xhu gaming OS – sätter xhu-färgerna en gång per användare (och igen när temat får en ny version)
-VERSION=10
+VERSION=11
 STATE="$HOME/.config/xhu"
 mkdir -p "$STATE"
 [ -f "$STATE/theme-v$VERSION" ] && exit 0
@@ -32,6 +32,29 @@ fi
 if [ -n "$KW" ]; then
   "$KW" --file kglobalshortcutsrc --group services --group xhu-clip-mark.desktop --key _launch "Meta+Alt+K"
   "$KW" --file kglobalshortcutsrc --group services --group xhu-pt-vatten.desktop --key _launch "Meta+Alt+W"
+  "$KW" --file kglobalshortcutsrc --group services --group xhu-overlay.desktop --key _launch "Meta+Alt+O"
+  # xhu Overlay ska ligga ovanpå spel och inte synas i aktivitetsfältet
+  python3 - <<'PY'
+import configparser, os
+p = os.path.expanduser("~/.config/kwinrulesrc")
+c = configparser.RawConfigParser(); c.optionxform = str
+c.read(p)
+if not c.has_section("General"):
+    c.add_section("General")
+rules = [r for r in c.get("General", "rules", fallback="").split(",") if r]
+if "xhu-overlay" not in rules:
+    rules.append("xhu-overlay")
+c.set("General", "rules", ",".join(rules)); c.set("General", "count", str(len(rules)))
+if not c.has_section("xhu-overlay"):
+    c.add_section("xhu-overlay")
+for k, v in {"Description": "xhu Overlay ovanpå spel", "wmclass": "xhu-overlay", "wmclassmatch": "1",
+             "above": "true", "aboverule": "2", "skiptaskbar": "true", "skiptaskbarrule": "2",
+             "skipswitcher": "true", "skipswitcherrule": "2", "skippager": "true", "skippagerrule": "2"}.items():
+    c.set("xhu-overlay", k, v)
+with open(p, "w") as fh:
+    c.write(fh, space_around_delimiters=False)
+PY
+  qdbus6 org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
 fi
 systemctl --user enable --now xhu-clipd.service >/dev/null 2>&1 || true
 
