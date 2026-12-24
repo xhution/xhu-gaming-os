@@ -198,7 +198,7 @@ def build_options(p, appid, screen=(2560, 1440)):
         W, H = screen
         w, h = (1920, 1080) if W > 1920 else (1280, 720)
         wrap += ["gamescope", "-W", str(W), "-H", str(H), "-w", str(w), "-h", str(h), "-F", "fsr", "-f", "--"]
-    if p.get("gamemode"):
+    if p.get("gamemode") and shutil.which("gamemoderun"):    # finns inte på alla system – då skulle spelet inte starta
         wrap.append("gamemoderun")
     if p.get("mangohud") or p.get("bench"):
         wrap.append("mangohud")
@@ -515,7 +515,46 @@ def gui():
     return app, w
 
 
+def repair():
+    """Tar bort startprogram som inte finns (t.ex. gamemoderun) ur alla spels startalternativ.
+    Annars startar spelet inte alls. Steam måste vara stängt, annars skriver det över filen."""
+    missing = [w for w in ("gamemoderun", "mangohud", "gamescope") if not shutil.which(w)]
+    fixed = []
+    root = steam_root()
+    if not root or not missing:
+        return fixed
+    for cfg in localconfigs(root):
+        try:
+            data = vdf_parse(open(cfg, encoding="utf-8", errors="ignore").read())
+        except OSError:
+            continue
+        apps = ci_get(data, "UserLocalConfigStore", "Software", "Valve", "Steam", "apps") or {}
+        for appid, app in apps.items():
+            opt = (app or {}).get("LaunchOptions", "").replace('\\"', '"')
+            new = opt
+            for w in missing:
+                new = re.sub(rf"(^|\s){w}(\s|$)", " ", new)
+            if "gamescope" in missing:
+                new = re.sub(r"gamescope\s.*?--\s", "", new)
+            new = re.sub(r"\s+", " ", new).strip()
+            if new == "%command%":
+                new = ""
+            if new != opt.strip():
+                write_launch(cfg, appid, new)
+                fixed.append((appid, opt, new))
+    return fixed
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--repair"]:
+        if subprocess.run(["pgrep", "-x", "steam"], capture_output=True).returncode == 0:
+            print("Stäng Steam först (Steam → Avsluta), kör sedan kommandot igen.")
+            sys.exit(1)
+        res = repair()
+        for appid, old, new in res:
+            print(f"{appid}: '{old}' → '{new or '(tomt)'}'")
+        print(f"Klart – {len(res)} spel rättade." if res else "Inget att rätta.")
+        sys.exit(0)
     if sys.argv[1:2] == ["--bench"]:
         print(json.dumps(bench_results(), ensure_ascii=False, indent=1))
     else:
