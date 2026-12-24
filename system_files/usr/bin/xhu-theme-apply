@@ -1,6 +1,6 @@
 #!/bin/bash
 # xhu gaming OS – sätter xhu-färgerna en gång per användare (och igen när temat får en ny version)
-VERSION=9
+VERSION=10
 STATE="$HOME/.config/xhu"
 mkdir -p "$STATE"
 [ -f "$STATE/theme-v$VERSION" ] && exit 0
@@ -49,8 +49,9 @@ done
 # Bazzite Portal ska inte starta – xhu Portal finns i menyn
 rm -f "$HOME/.config/autostart/bazzite-portal.desktop"
 
-# Skrivbordsknappar: Starta AI, Stäng av AI, Inspelning & streaming
+# Skrivbordsknappar: xhu Media och xhu AI (en knapp var)
 /usr/bin/xhu-desktop-icons
+/usr/bin/xhu-ai-ui >/dev/null 2>&1 &
 
 # Filindexering (Baloo) av – onödigt bakgrundsjobb på en speldator
 if [ -n "$KW" ]; then

@@ -6,3 +6,28 @@ Exec=/usr/bin/xhu-portal
 Icon=xhu-portal
 Categories=System;Settings;
 Keywords=portal;installera;program;inställningar;
+Actions=uppdatera;spelprofiler;cs2;gamingmode;mobil;tema;
+
+[Desktop Action uppdatera]
+Name=Uppdatera systemet
+Exec=/usr/bin/xhu-updater
+
+[Desktop Action spelprofiler]
+Name=Spelprofiler
+Exec=/usr/bin/xhu-game-profiles
+
+[Desktop Action cs2]
+Name=CS2-server
+Exec=/usr/bin/xhu-cs2-server
+
+[Desktop Action gamingmode]
+Name=Gaming Mode
+Exec=/usr/bin/xhu-gaming-mode
+
+[Desktop Action mobil]
+Name=xhu Mobil
+Exec=/usr/bin/xhu-remote
+
+[Desktop Action tema]
+Name=Tema
+Exec=/usr/bin/xhu-theme

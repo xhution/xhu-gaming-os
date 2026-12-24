@@ -75,12 +75,11 @@ XHU_WELCOME = [
     ("xhu Spelprofiler", "Rätt inställningar per spel med ett klick, och FPS-mätning före och efter.", "/usr/bin/xhu-game-profiles"),
     ("CS2-server", "Starta en egen CS2-server för dig och polarna.", "/usr/bin/xhu-cs2-server"),
     ("xhu Coach", "Analys av CS2- och Dota 2-matcher, utveckling över tid och en träningsplan.", "/usr/bin/xhu-coach"),
-    ("xhu Klipp", "Alla dina autoklipp: favoriter, egna montage, stående versioner och YouTube.", "/usr/bin/xhu-klipp"),
+    ("xhu Media", "Klipp, montage, inspelning och streaming – allt på ett ställe.", "/usr/bin/xhu-klipp"),
     ("xhu Mobil", "Styr datorn och hämta dina klipp från mobilen – skanna QR-koden.", "/usr/bin/xhu-remote"),
     ("xhu Tema", "Välj färg, bakgrund och ljud.", "/usr/bin/xhu-theme"),
     ("PT-läge", "Pass mellan matcher, vatten, dagliga mål och veckostatistik.", "/usr/bin/xhu-pt"),
-    ("Inspelning & streaming", "Spela in eller streama automatiskt när ett spel startar.", "/usr/bin/xhu-capture-setup"),
-    ("Lokal AI", "Installera eller ändra AI-chatt och Claude Code.", "/usr/bin/xhu-ai-installer"),
+    ("xhu AI", "Lokal AI: starta, stäng av eller installera – AI-chatt och Claude Code.", "/usr/bin/xhu-ai"),
     ("Öppna Bazaar", "Programbutiken – Discord, Heroic, Viper och mycket mer.", "gtk4-launch io.github.kolunmi.Bazaar"),
     ("Öppna Steam", "Ditt spelbibliotek.", "steam"),
 ]
@@ -403,7 +402,7 @@ class Portal(QWidget):
         self.cards.append(pt)
         lay.addWidget(pt)
         more = Card("Fler inställningar för inspelning och klipp",
-                    "Mapp, codec, plattform, klipplängd och YouTube.", "/usr/bin/xhu-capture-setup")
+                    "Mapp, codec, plattform, klipplängd och YouTube.", "/usr/bin/xhu-klipp --tab inspelning")
         self.cards.append(more)
         lay.addWidget(more)
         lay.addStretch(1)

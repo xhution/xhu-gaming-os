@@ -4,29 +4,20 @@
 installed=0
 [ -f "$HOME/.config/containers/systemd/ollama.container" ] && installed=1
 
-# --- Menyn: dölj knapparna med en egen kopia (NoDisplay) när AI saknas
+# --- Menyn: xhu AI är en enda knapp (start/stopp/installera). Ta bort gamla lokala kopior.
 LOCAL="$HOME/.local/share/applications"
-mkdir -p "$LOCAL"
-for app in xhu-ai-start xhu-ai-stop; do
-  f="$LOCAL/$app.desktop"
-  if [ "$installed" = 1 ]; then
-    grep -q '^X-xhu-hidden=true' "$f" 2>/dev/null && rm -f "$f"
-  elif [ -f "/usr/share/applications/$app.desktop" ]; then
-    { grep -v '^NoDisplay=' "/usr/share/applications/$app.desktop"; echo "NoDisplay=true"; echo "X-xhu-hidden=true"; } > "$f"
-  fi
-done
+rm -f "$LOCAL/xhu-ai-start.desktop" "$LOCAL/xhu-ai-stop.desktop"
 
-# --- Skrivbordet
+# --- Skrivbordet: en xhu AI-knapp när AI finns, inga gamla Starta/Stäng av-ikoner
 DESK="$(xdg-user-dir DESKTOP 2>/dev/null)"
 [ -z "$DESK" ] || [ "$DESK" = "$HOME" ] && DESK="$HOME/Desktop"
 mkdir -p "$DESK"
-for app in xhu-ai-start xhu-ai-stop; do
-  if [ "$installed" = 1 ]; then
-    [ -f "$DESK/$app.desktop" ] || { cp "/usr/share/applications/$app.desktop" "$DESK/" && chmod +x "$DESK/$app.desktop"; }
-  else
-    rm -f "$DESK/$app.desktop"
-  fi
-done
+rm -f "$DESK/xhu-ai-start.desktop" "$DESK/xhu-ai-stop.desktop"
+if [ "$installed" = 1 ]; then
+  cp -f /usr/share/applications/xhu-ai.desktop "$DESK/" && chmod +x "$DESK/xhu-ai.desktop"
+else
+  rm -f "$DESK/xhu-ai.desktop"
+fi
 
 # --- Aktivitetsfältet (via Plasma, vänta tills skrivbordet är igång)
 QDBUS=$(command -v qdbus6 || command -v qdbus)
@@ -37,7 +28,8 @@ for i in $(seq 1 30); do
 done
 read -r -d '' JS <<JSEOF
 var want = $installed === 1;
-var ai = ["applications:xhu-ai-start.desktop", "applications:xhu-ai-stop.desktop"];
+var ai = ["applications:xhu-ai.desktop"];
+var old = ["applications:xhu-ai-start.desktop", "applications:xhu-ai-stop.desktop", "applications:xhu-capture-setup.desktop"];
 var ps = panels();
 for (var i = 0; i < ps.length; i++) {
   var ws = ps[i].widgets();
@@ -46,10 +38,12 @@ for (var i = 0; i < ps.length; i++) {
     if (w.type !== "org.kde.plasma.icontasks" && w.type !== "org.kde.plasma.taskmanager") continue;
     w.currentConfigGroup = ["General"];
     var list = String(w.readConfig("launchers", "")).split(",").filter(function (x) { return x.trim() !== ""; });
+    var before = list.join(",");
+    list = list.filter(function (x) { return old.indexOf(x) < 0; });
     var has = list.indexOf(ai[0]) >= 0;
-    if (want && !has) { list = ai.concat(list.filter(function (x) { return ai.indexOf(x) < 0; })); }
-    else if (!want && (has || list.indexOf(ai[1]) >= 0)) { list = list.filter(function (x) { return ai.indexOf(x) < 0; }); }
-    else continue;
+    if (want && !has) list = ai.concat(list);
+    if (!want && has) list = list.filter(function (x) { return ai.indexOf(x) < 0; });
+    if (list.join(",") === before) continue;
     w.writeConfig("launchers", list.join(","));
   }
 }

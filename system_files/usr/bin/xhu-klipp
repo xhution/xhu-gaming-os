@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""xhu Klipp – alla dina autoklipp på ett ställe.
+"""xhu Media – klipp, montage, inspelning och streaming på ett ställe.
 
 Bläddra bland klippen från alla spelsessioner, stjärnmärk favoriter, gör ett eget montage
 av valda klipp (även från olika sessioner), gör stående versioner för TikTok/Shorts och
 ladda upp till YouTube.
 
-  xhu-klipp            öppnar biblioteket
+  xhu-klipp                    öppnar xhu Media (Klipp)
+  xhu-klipp --tab inspelning   öppnar inställningarna för inspelning och streaming
   xhu-klipp --list     skriver ut alla klipp (för test och skript)
 """
 import glob
@@ -167,7 +168,7 @@ def gui():
     class Lib(QWidget):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("xhu Klipp")
+            self.setWindowTitle("xhu Media")
             self.resize(1240, 780)
             self.setStyleSheet(f"""
             QWidget {{ background:#0b0b0b; color:#ececec; font-family: Inter, 'Noto Sans', sans-serif; font-size: 13px; }}
@@ -194,7 +195,7 @@ def gui():
             if not pm.isNull():
                 logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             head.addWidget(logo)
-            t = QLabel("XHU KLIPP")
+            t = QLabel("XHU MEDIA")
             t.setStyleSheet("font-size:16px; font-weight:900; letter-spacing:1px;")
             head.addWidget(t)
             head.addStretch(1)
@@ -353,9 +354,55 @@ def gui():
             self.selected = []
             self.reload()
 
+    from PyQt6.QtWidgets import QTabWidget
+
+    class Media(QWidget):
+        """En app: Klipp-biblioteket och inställningarna för inspelning och streaming som flikar."""
+        def __init__(self, tab):
+            super().__init__()
+            self.setWindowTitle("xhu Media")
+            self.resize(1260, 820)
+            self.setStyleSheet(f"""QWidget {{ background:#0b0b0b; color:#ececec; font-family: Inter, 'Noto Sans', sans-serif; }}
+                QTabWidget::pane {{ border: none; }}
+                QTabBar::tab {{ background: transparent; color:#9a9a9a; padding: 9px 18px; margin: 10px 4px 0 0; border-radius: 10px; font-weight: 700; font-size: 13px; }}
+                QTabBar::tab:selected {{ background: {LIME}; color: #000; }}""")
+            v = QVBoxLayout(self)
+            v.setContentsMargins(12, 4, 12, 0)
+            self.tabs = QTabWidget()
+            v.addWidget(self.tabs)
+            self.lib = Lib()
+            self.tabs.addTab(self.lib, "Klipp och montage")
+            self.setup = None
+            self.holder = QWidget()
+            QVBoxLayout(self.holder).setContentsMargins(0, 0, 0, 0)
+            self.tabs.addTab(self.holder, "Inspelning och streaming")
+            self.tabs.currentChanged.connect(self.changed)
+            if tab == "inspelning":
+                self.tabs.setCurrentIndex(1)
+
+        def changed(self, i):
+            if i == 1 and self.setup is None:
+                try:
+                    import importlib.machinery
+                    mod = importlib.machinery.SourceFileLoader("xhu_capture_setup", os.environ.get("XHU_CAPTURE_SETUP", "/usr/bin/xhu-capture-setup")).load_module()
+                    self.setup = mod.Setup()
+                    self.setup.setStyleSheet(mod.STYLE)
+                    self.setup.setMinimumSize(0, 0)
+                    self.setup.setMaximumSize(16777215, 16777215)
+                    self.setup.close = lambda: (self.tabs.setCurrentIndex(0), self.lib.reload(), True)[-1]
+                    self.holder.layout().addWidget(self.setup)
+                except Exception as e:
+                    lab = QLabel(f"Kunde inte öppna inställningarna: {e}")
+                    lab.setStyleSheet("color:#ff6b6b; padding: 30px;")
+                    self.holder.layout().addWidget(lab)
+            if i == 0:
+                self.lib.reload()
+
     app = QApplication.instance() or QApplication(sys.argv)
     app.setDesktopFileName("xhu-klipp")
-    w = Lib()
+    app.setApplicationName("xhu Media")
+    tab = sys.argv[sys.argv.index("--tab") + 1] if "--tab" in sys.argv[:-1] else ""
+    w = Media(tab)
     w.show()
     return app, w
 

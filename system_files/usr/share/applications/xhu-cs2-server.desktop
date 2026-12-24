@@ -1,4 +1,5 @@
 [Desktop Entry]
+NoDisplay=true
 Type=Application
 Name=CS2-server
 Comment=Egen Counter-Strike 2-server för dig och polarna

@@ -1,4 +1,5 @@
 [Desktop Entry]
+NoDisplay=true
 Type=Application
 Name=xhu Spelprofiler
 Comment=Rätt inställningar per spel och FPS-mätning

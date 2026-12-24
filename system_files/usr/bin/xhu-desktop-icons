@@ -1,11 +1,8 @@
 #!/bin/bash
-# Lägger xhu-knapparna på skrivbordet (Inspelning & streaming – AI-knapparna sköts av xhu-ai-ui)
+# Skrivbordet: xhu Media (klipp, inspelning och streaming). AI-knappen sköts av xhu-ai-ui.
 DESK="$(xdg-user-dir DESKTOP 2>/dev/null)"
 [ -z "$DESK" ] || [ "$DESK" = "$HOME" ] && DESK="$HOME/Desktop"
 mkdir -p "$DESK"
-for app in xhu-capture-setup; do
-  src="/usr/share/applications/$app.desktop"
-  [ -f "$src" ] || continue
-  cp "$src" "$DESK/$app.desktop"
-  chmod +x "$DESK/$app.desktop"
-done
+rm -f "$DESK/xhu-capture-setup.desktop"      # ersatt av xhu Media
+cp -f /usr/share/applications/xhu-klipp.desktop "$DESK/xhu-klipp.desktop"
+chmod +x "$DESK/xhu-klipp.desktop"

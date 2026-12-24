@@ -1,4 +1,5 @@
 [Desktop Entry]
+NoDisplay=true
 Type=Application
 Name=Inspelning & streaming
 Comment=Välj om spel ska spelas in eller streamas automatiskt

@@ -75,7 +75,7 @@ fi
 rpm -q gpu-screen-recorder || true
 
 # --- Spelvakten (pausar AI, startar inspelning/streaming när ett spel startar) ---
-chmod 0755 /usr/bin/xhu-gamewatch /usr/bin/xhu-ai-start /usr/bin/xhu-ai-stop /usr/bin/xhu-capture-setup /usr/bin/xhu-desktop-icons
+chmod 0755 /usr/bin/xhu-ai /usr/bin/xhu-gamewatch /usr/bin/xhu-ai-start /usr/bin/xhu-ai-stop /usr/bin/xhu-capture-setup /usr/bin/xhu-desktop-icons
 systemctl --global enable xhu-gamewatch.service
 # Autoklipp: tar emot kills från CS2 och klipper efter spelet (behöver ffmpeg)
 systemctl --global enable xhu-clipd.service

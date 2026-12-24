@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=xhu AI
+Comment=Lokal AI: starta, stäng av eller installera – i en och samma knapp
+Exec=/usr/bin/xhu-ai
+Icon=xhu-ai-installer
+Categories=Utility;
+Keywords=ai;ollama;chatt;claude;
+Actions=start;stop;installera;
+
+[Desktop Action start]
+Name=Starta AI
+Exec=/usr/bin/xhu-ai start
+
+[Desktop Action stop]
+Name=Stäng av AI
+Exec=/usr/bin/xhu-ai stop
+
+[Desktop Action installera]
+Name=Installera eller ändra AI
+Exec=/usr/bin/xhu-ai installera

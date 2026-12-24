@@ -1,4 +1,5 @@
 [Desktop Entry]
+NoDisplay=true
 Type=Application
 Name=Starta AI
 Comment=Starta den lokala AI:n (Ollama + xhu AI-chatt)

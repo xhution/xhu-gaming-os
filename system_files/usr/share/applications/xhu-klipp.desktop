@@ -1,8 +1,18 @@
 [Desktop Entry]
 Type=Application
-Name=xhu Klipp
-Comment=Alla dina autoklipp: favoriter, egna montage, stående versioner och YouTube
+Name=xhu Media
+GenericName=Klipp, inspelning och streaming
+Comment=Dina autoklipp och montage, inspelning, streaming och YouTube – allt på ett ställe
 Exec=/usr/bin/xhu-klipp
-Icon=xhu-clip
+Icon=xhu-capture
 Categories=AudioVideo;Video;Game;
-Keywords=klipp;clips;montage;highlights;tiktok;shorts;youtube;
+Keywords=klipp;clips;montage;inspelning;streaming;stream;twitch;youtube;tiktok;shorts;obs;
+Actions=inspelning;mark;
+
+[Desktop Action inspelning]
+Name=Inställningar för inspelning och streaming
+Exec=/usr/bin/xhu-klipp --tab inspelning
+
+[Desktop Action mark]
+Name=Markera ett klipp nu
+Exec=/usr/bin/xhu-clip-mark

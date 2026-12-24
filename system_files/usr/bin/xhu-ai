@@ -1,0 +1,14 @@
+#!/bin/bash
+# xhu AI – en knapp för allt: installerar om AI saknas, annars startar eller stänger den.
+#   xhu-ai            växla (på ↔ av)
+#   xhu-ai start|stop|installera
+if [ ! -f "$HOME/.config/containers/systemd/ollama.container" ] || [ "$1" = "installera" ]; then
+  exec /usr/bin/xhu-ai-installer
+fi
+case "${1:-toggle}" in
+  start) exec /usr/bin/xhu-ai-start ;;
+  stop)  exec /usr/bin/xhu-ai-stop ;;
+  *)
+    if systemctl --user is-active --quiet ollama.service; then exec /usr/bin/xhu-ai-stop
+    else exec /usr/bin/xhu-ai-start; fi ;;
+esac
