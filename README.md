@@ -237,3 +237,11 @@ xhu känner igen spel från **Steam** (även icke-Steam-spel som du lagt till), 
 - Datorn håller hela tiden de senaste 30 sekunderna, 60 sekunderna, 2 minuterna eller 5 minuterna i minnet. Inga stora filer sparas.
 - **Meta+Alt+K** sparar dem direkt som ett klipp i xhu Media.
 - I CS2, Dota 2 och Rocket League sparas kills, multikills, mål och vinster automatiskt. Flera kills i rad blir ett klipp.
+
+## Hela matcher
+Välj **Spela in** i xhu Media → Inspelning och streaming, så spelas hela spelsessionen in, och videofilen sparas alltid.
+- I **CS2, Dota 2 och Rocket League** sparas dessutom varje match som en egen fil i mappen `Matcher`, med datum, karta och resultat i namnet, till exempel *2026-12-24 21.14 Mirage 13-9 Vinst.mp4*.
+- Uppdelningen görs utan omkodning, så den tar bara några sekunder och bilden blir lika bra som originalet.
+- Är hela sessionen en enda match tar matchfilen ingen extra plats på disken.
+- Matcher kortare än 5 minuter, till exempel warmup eller när du lämnat direkt, sparas inte separat.
+- Både hela inspelningar och hela matcher syns i **xhu Media**.

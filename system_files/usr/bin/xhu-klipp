@@ -87,6 +87,13 @@ def scan():
         game = meta.get("game") or base.rsplit("_", 2)[0].replace("_", " ")
         sessions.append({"dir": d, "title": game, "game": game, "date": meta.get("date") or time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(d))),
                          "clips": clips})
+    # hela matcher och hela inspelningar
+    for folder, title in ((root, "Hela inspelningar"), (os.path.join(root, "Matcher"), "Hela matcher")):
+        vids = sorted(glob.glob(os.path.join(folder, "*.mp4")), key=os.path.getmtime, reverse=True)
+        if vids:
+            sessions.insert(0, {"dir": folder, "title": title, "game": "", "date": "", "full": True,
+                                "clips": [{"path": f, "name": os.path.basename(f), "label": os.path.basename(f).rsplit(".", 1)[0].replace("_", " "),
+                                           "score": 0, "full": True} for f in vids]})
     # egna montage
     own = os.path.join(root, "Egna montage")
     mine = [{"path": f, "name": os.path.basename(f), "label": os.path.basename(f).rsplit(".", 1)[0], "score": 0, "montage": True}
@@ -155,7 +162,7 @@ def gui():
             self.star.clicked.connect(lambda: self.star.setText("★" if on_star(clip) else "☆"))
             row.addWidget(self.star)
             v.addLayout(row)
-            kind = "Montage" if clip.get("montage") else ("Stående 9:16" if clip.get("vertical") else "Klipp")
+            kind = "Montage" if clip.get("montage") else ("Stående 9:16" if clip.get("vertical") else ("Hel match" if clip.get("full") else "Klipp"))
             self.meta = QLabel(f"<span style='color:#8a8a8a'>{kind}</span>")
             self.meta.setTextFormat(Qt.TextFormat.RichText)
             v.addWidget(self.meta)

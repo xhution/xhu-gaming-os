@@ -238,6 +238,7 @@ class DotaRecorder:
             self.write({"type": "match", "game": "dota2", "t": time.time(), "map": "dota2", "matchid": mid,
                         "hero": (hero.get("name") or "").replace("npc_dota_hero_", ""), "team": pl.get("team_name")})
             log(f"coach: ny Dota 2-match {mid}")
+            write_event("match_start", game="dota2", hero=(hero.get("name") or "").replace("npc_dota_hero_", ""))
         if self.finished:
             return
         k, d = pl.get("kills", 0) or 0, pl.get("deaths", 0) or 0
@@ -254,6 +255,9 @@ class DotaRecorder:
         self.last = {"k": k, "d": d}
         if state == "DOTA_GAMERULES_STATE_POST_GAME" and not self.finished:
             mark_match_end()
+            win = mp.get("win_team")
+            write_event("match_end", game="dota2", hero=(hero.get("name") or "").replace("npc_dota_hero_", ""),
+                        result="Vinst" if win and win == pl.get("team_name") else "Förlust")
         if state == "DOTA_GAMERULES_STATE_POST_GAME":
             win = mp.get("win_team")
             self.write({"type": "end", "t": time.time(), "clock": clock, "won": bool(win and win == pl.get("team_name")),
@@ -520,8 +524,11 @@ class RocketLeague:
             win = data.get("WinnerTeamNum")
             if self.team is not None and win == self.team:
                 write_event("win", game="rocketleague")
+            write_event("match_end", game="rocketleague",
+                        result=("Vinst" if win == self.team else "Förlust") if self.team is not None else "")
         elif ev == "MatchCreated":
             self.seen.clear()
+            write_event("match_start", game="rocketleague")
 
 
 def rl_running():
@@ -596,9 +603,19 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 log(f"fel i Dota-data: {e}")
             return
-        mphase = (data.get("map") or {}).get("phase")
-        if mphase == "gameover" and getattr(Handler, "last_phase", None) != "gameover":
+        mp = data.get("map") or {}
+        mphase = mp.get("phase")
+        prev = getattr(Handler, "last_phase", None)
+        if mphase in ("warmup", "live") and (prev in (None, "gameover") or mp.get("name") != getattr(Handler, "last_map", None)):
+            write_event("match_start", game="cs2", map=mp.get("name"))
+        if mphase == "gameover" and prev not in (None, "gameover"):
             mark_match_end()
+            team = (data.get("player") or {}).get("team")
+            ct, t = (mp.get("team_ct") or {}).get("score", 0), (mp.get("team_t") or {}).get("score", 0)
+            ours, theirs = (ct, t) if team == "CT" else (t, ct)
+            write_event("match_end", game="cs2", map=mp.get("name"), score=[ours, theirs],
+                        result="Vinst" if ours > theirs else ("Förlust" if ours < theirs else "Oavgjort"))
+        Handler.last_map = mp.get("name")
         Handler.last_phase = mphase
         try:
             CS2.update(data)

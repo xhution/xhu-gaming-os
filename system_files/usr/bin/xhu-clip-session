@@ -665,6 +665,66 @@ def build_montage(clips, out_dir, game, c, keep_order=False):
 
 
 META = ".klipp.json"
+MAPS = {"de_dust2": "Dust II", "de_mirage": "Mirage", "de_inferno": "Inferno", "de_nuke": "Nuke", "de_ancient": "Ancient",
+        "de_anubis": "Anubis", "de_vertigo": "Vertigo", "de_overpass": "Overpass", "de_train": "Train", "cs_office": "Office",
+        "cs_italy": "Italy", "de_basalt": "Basalt", "de_edin": "Edin"}
+
+
+def match_title(game, m):
+    if m.get("game") == "cs2":
+        mp = MAPS.get(m.get("map") or "", (m.get("map") or "").replace("de_", "").replace("_", " ").title())
+        sc = m.get("score")
+        return f"{mp} {sc[0]}-{sc[1]} {m.get('result', '')}".strip() if sc else f"{mp} avbruten"
+    if m.get("game") == "dota2":
+        hero = (m.get("hero") or "").replace("_", " ").title()
+        return f"Dota 2 {hero} {m.get('result') or 'avbruten'}".strip()
+    if m.get("game") == "rocketleague":
+        return f"Rocket League {m.get('result') or 'avbruten'}".strip()
+    return game
+
+
+def split_matches(video, markers, length, game, c):
+    """Varje match blir en egen fil i mappen Matcher – utan omkodning (går på några sekunder)."""
+    root = os.path.expanduser(c.get("XHU_RECORD_DIR") or os.path.join(os.path.expanduser("~"), "Videos/xhu"))
+    out_dir = os.path.join(root, "Matcher")
+    matches, cur = [], None
+    for m in sorted(markers, key=lambda e: e["off"]):
+        if m["type"] == "match_start":
+            if cur:                                   # ny match utan slut – den förra avbröts
+                matches.append({**cur, "end": m["off"]})
+            cur = {**m, "start": m["off"]}
+        else:
+            base = cur or {"start": 0.0, "game": m.get("game")}
+            matches.append({**base, **{k: v for k, v in m.items() if k not in ("type", "off", "t")}, "end": min(length, m["off"] + 15)})
+            cur = None
+    if cur:
+        matches.append({**cur, "end": length})
+    matches = [m for m in matches if m["end"] - m["start"] >= float(os.environ.get("XHU_MATCH_MIN", 300))]       # kortare = warmup eller lämnad direkt
+    if not matches:
+        return []
+    os.makedirs(out_dir, exist_ok=True)
+    when = time.localtime(os.path.getmtime(video) - length)
+    made = []
+    for m in matches:
+        t = time.localtime(time.mktime(when) + m["start"])
+        name = f"{time.strftime('%Y-%m-%d %H.%M', t)} {match_title(game, m)}"
+        out = os.path.join(out_dir, safe(name).replace("_", " ") + ".mp4")
+        a, b = max(0.0, m["start"] - 5), min(length, m["end"])
+        if len(matches) == 1 and a < 60 and b > length - 60:
+            try:                                   # hela sessionen är en match: ingen kopia behövs
+                os.link(video, out)
+                made.append(out)
+                continue
+            except OSError:
+                pass
+        if run(["ffmpeg", "-hide_banner", "-y", "-ss", f"{a:.2f}", "-to", f"{b:.2f}", "-i", video, "-c", "copy",
+                "-map", "0", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", out]):
+            made.append(out)
+    if made:
+        log(f"{len(made)} hela matcher sparade i {out_dir}")
+        notify(f"🎮 {len(made)} {'match sparad' if len(made) == 1 else 'matcher sparade'}", ", ".join(
+            os.path.splitext(os.path.basename(x))[0][17:] for x in made), out_dir)
+    return made
 
 
 def write_meta(out_dir, clips, game, game_id=None):
@@ -760,6 +820,13 @@ def main():
     set_status(f"Klipper {game} …")
     try:
         events = load_events(events_path, start, length)
+        markers = [e for e in events if e["type"] in ("match_start", "match_end")]
+        events = [e for e in events if e["type"] not in ("match_start", "match_end")]
+        if c.get("XHU_MATCH_SPLIT", "yes") == "yes" and markers:
+            try:
+                split_matches(video, markers, length, game, c)
+            except Exception as e:
+                log(f"kunde inte dela upp matcherna: {e}")
         real = [e for e in events if e["type"] != "manual"]
         if not real:                     # inga spelhändelser -> ljud, rörelse och AI
             max_n = max(3, min(12, int(length // 240) + 3))
