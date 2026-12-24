@@ -570,7 +570,22 @@ def gui():
 def main():
     a = sys.argv[1:]
     if a[:1] == ["start"]:
-        r = start(load())
+        c = load()
+        # xhu-cs2-server start --mode Övning --map de_mirage  (används av xhu Coach)
+        if "--mode" in a:
+            want = a[a.index("--mode") + 1].lower()
+            hit = next((k for k in MODES if k.lower().startswith(want)), None)
+            if not hit:
+                print("Okänt läge. Finns: " + ", ".join(MODES))
+                sys.exit(2)
+            c["mode"] = hit
+            if MODES[hit].get("map"):
+                c["map"] = MODES[hit]["map"]
+        if "--map" in a:
+            c["map"] = a[a.index("--map") + 1]
+        if "--mode" in a or "--map" in a:
+            save(c)
+        r = start(c)
         print(r.stdout or r.stderr)
         sys.exit(r.returncode)
     if a[:1] == ["stop"]:

@@ -4,6 +4,8 @@
   xhu-coach                       öppnar xhu Coach (senaste matchen)
   xhu-coach analyze FIL [--notify] analyserar en match (körs automatiskt efter matchen)
   xhu-coach open RAPPORT           öppnar en viss rapport
+  xhu-coach progress [cs2|dota2]   utveckling över tid och träningsplan
+  xhu-coach plan [--json]          skriver ut veckans träningsplan
 
 Statistiken per runda samlas av xhu-clipd via CS2:s Game State Integration.
 Tipsen byggs på regler, och den lokala AI:n (Ollama) kan ge egna tips ovanpå.
@@ -387,6 +389,482 @@ def cmd_analyze(path, notify=False):
     return 0
 
 
+# ------------------------------------------------------------------ utveckling och träningsplan
+
+GOAL = os.path.join(BASE, "goal.json")
+METRICS = {
+    "cs2": [("kd", "K/D", True), ("adr", "ADR", True), ("hs_pct", "Headshot %", True), ("early_deaths", "Tidiga dödsfall", False)],
+    "dota2": [("kda", "KDA", True), ("gpm", "GPM", True), ("lh10", "LH vid 10 min", True), ("early_deaths", "Tidiga dödsfall", False)],
+}
+CS2_SERVER = "/usr/bin/xhu-cs2-server"
+
+# svaghet (tipsrubrik) -> övningar och knappar
+DRILLS = {
+    "Siktet i huvudhöjd": {
+        "why": "Headshots avgör dueller – samma skott dödar 4 gånger snabbare i huvudet.",
+        "steps": ["10 min Deathmatch där du bara siktar på huvudet (ingen spray i kroppen).",
+                  "5 min Headshot Only på egen server – lär dig hålla siktet i huvudhöjd när du går.",
+                  "Gå igenom din vanligaste karta i Övning-läget: stanna vid varje hörn och kolla att siktet redan är i huvudhöjd."],
+        "actions": [("Starta Headshot Only-server", [CS2_SERVER, "start", "--mode", "headshot"]),
+                    ("Starta AIM-server", [CS2_SERVER, "start", "--mode", "aim"])]},
+    "Du dör tidigt": {
+        "why": "Den som dör först i rundan ger motståndarna ett gratis numerärt övertag.",
+        "steps": ["15 min Retake – öva att ta dueller tillsammans med en lagkamrat i stället för ensam.",
+                  "Duels 1v1: öva första kontakten med jiggle-peek och counter-strafe.",
+                  "I nästa match: vänta på info (ljud, lagkamratens flash) innan du peekar i början av rundan."],
+        "actions": [("Starta Retake-server", [CS2_SERVER, "start", "--mode", "retake"]),
+                    ("Starta Duels-server", [CS2_SERVER, "start", "--mode", "duels"])]},
+    "Gör mer skada per runda": {
+        "why": "Skada som inte blir kills hjälper ändå laget att vinna dueller.",
+        "steps": ["Lär dig 2 HE- och 2 molotov-lineups per sida på {map} i Övning-läget (oändligt med granater).",
+                  "Kasta utility mot vanliga positioner de första 20 sekunderna av varje runda.",
+                  "Ta dueller nära en lagkamrat så att du blir tradad."],
+        "actions": [("Starta Övning på {map}", [CS2_SERVER, "start", "--mode", "övning", "--map", "{mapid}"])]},
+    "Rundor utan påverkan": {
+        "why": "Rundor utan skada betyder ofta fel position eller för sen rotation.",
+        "steps": ["Retake 10 min – du hamnar alltid där striden är.",
+                  "Bestäm en roll per runda (entry, trade, support) och håll dig till den.",
+                  "Har du ingen kontakt efter 40 sekunder: rotera eller kasta utility från säkert avstånd."],
+        "actions": [("Starta Retake-server", [CS2_SERVER, "start", "--mode", "retake"])]},
+    "Blind när du dör": {
+        "why": "En bländad spelare är en gratis kill.",
+        "steps": ["I Övning-läget: kasta flashes mot dig själv och öva att vända bort i rätt ögonblick.",
+                  "Lyssna efter flashens studs – vänd bort och backa ur siktlinjen direkt.",
+                  "Lär dig 2 pop-flashes per sida på {map} så att du bländar dem först."],
+        "actions": [("Starta Övning på {map}", [CS2_SERVER, "start", "--mode", "övning", "--map", "{mapid}"])]},
+    "Svagare T-sida": {
+        "why": "T-rundor vinns med utility och tajming tillsammans.",
+        "steps": ["Lär dig smokes för en standard-exekvering på {map} (A och B) i Övning-läget.",
+                  "Spela som andra eller tredje man in – följ entry-spelaren och trada."],
+        "actions": [("Starta Övning på {map}", [CS2_SERVER, "start", "--mode", "övning", "--map", "{mapid}"])]},
+    "Svagare CT-sida": {
+        "why": "CT vinns med fasta positioner, info och retakes.",
+        "steps": ["Retake 15 min – öva att ta tillbaka siten tillsammans.",
+                  "Välj en fast position per site på {map} och spela den hela halvleken."],
+        "actions": [("Starta Retake-server", [CS2_SERVER, "start", "--mode", "retake"])]},
+    "Utnyttja fullköpen": {
+        "why": "Ett fullköp utan utility slösar pengarna.",
+        "steps": ["Köp alltid flash + smoke före vapenuppgraderingar.",
+                  "Öva 3 lineups på {map} i Övning-läget så att du vet vad du ska kasta."],
+        "actions": [("Starta Övning på {map}", [CS2_SERVER, "start", "--mode", "övning", "--map", "{mapid}"])]},
+    "Under din vanliga nivå": {
+        "why": "Formsvackor beror ofta på trötthet, tilt eller ingen uppvärmning.",
+        "steps": ["Uppvärmning 15 min före första matchen: 5 min Deathmatch, 5 min AIM, 5 min Retake.",
+                  "Ta en paus efter två förluster i rad – PT-lägets pass mellan matcher passar perfekt.",
+                  "Spela färre matcher per kväll men med full fokus."],
+        "actions": [("Starta AIM-server", [CS2_SERVER, "start", "--mode", "aim"]), ("Pass mellan matcher", ["/usr/bin/xhu-pt", "ovning", "match"])]},
+    # Dota 2
+    "Farma bättre i lanen": {
+        "why": "Last hits i lanen är grunden för hela matchens ekonomi.",
+        "steps": ["5–10 min Hero Demo (Arcade → Demo Hero) med din vanligaste hjälte: bara last hits, inga denies.",
+                  "Mål: 40 last hits på 10 minuter i demo, sedan 50.", "Slå kreepen när livet är strax under din skada – inte tidigare."],
+        "actions": []},
+    "Färre tidiga dödsfall": {
+        "why": "Ett dödsfall i lanen kostar guld, XP och tornet.",
+        "steps": ["Titta på minikartan var femte sekund – sätt en påminnelse i huvudet vid varje last hit.",
+                  "Backa direkt när en fiende saknas i lanen.", "Köp en observer-ward vid start och sätt den vid runan eller vid flanken."],
+        "actions": []},
+    "Överlev längre": {
+        "why": "Den som dör först i en fight tappar både guld och tid.",
+        "steps": ["Bär alltid en TP-scroll.", "Gå in i fights efter laget, inte före.", "Köp ett defensivt item tidigare (Black King Bar, Force Staff, Glimmer Cape)."],
+        "actions": []},
+    "Mer guld per minut": {
+        "why": "Tiden mellan fights är där matcher vinns.",
+        "steps": ["Farma jungelläger mellan waves och stacka på x:53.", "Flytta dig mot nästa wave eller läger direkt efter en fight."],
+        "actions": []},
+    "Mer erfarenhet": {"why": "Nivåer ger spells och items tidigare.", "steps": ["Stå inom XP-räckvidd för waves.", "Var med i fler fights, även som support."], "actions": []},
+    "Denya mer": {"why": "Denies tar XP och guld från fienden.", "steps": ["Öva denies i Hero Demo – tryck A på egna kreeps med lite liv."], "actions": []},
+}
+WARMUP = [("Deathmatch", 5, "Bara huvudet, counter-strafe innan du skjuter."), ("AIM-server", 5, "Snabba dueller, flickar."),
+          ("Retake", 5, "Ta dueller med en lagkamrat."), ("Pass mellan matcher", 2, "Handleder och ögon – sedan kör du.")]
+
+
+def load_reports(game="cs2"):
+    out = []
+    for p in sorted(glob.glob(os.path.join(REPORTS, "*.json"))):
+        try:
+            r = json.load(open(p, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if r.get("game", "cs2") == game:
+            out.append(r)
+    out.sort(key=lambda r: r.get("date", ""))
+    return out
+
+
+def mavg(values, n=5):
+    return [round(statistics.mean(values[max(0, i - n + 1):i + 1]), 2) for i in range(len(values))]
+
+
+def progress(game="cs2"):
+    reps = load_reports(game)
+    series = {}
+    for key, label, better in METRICS[game]:
+        vals = [float(r.get(key) or 0) for r in reps if r.get(key) is not None]
+        recent, before = vals[-5:], vals[-15:-5]
+        change = None
+        if len(recent) >= 3 and len(before) >= 3:
+            a, b = statistics.mean(recent), statistics.mean(before)
+            change = round((a - b) / b * 100) if b else None
+        series[key] = {"label": label, "better_high": better, "values": vals[-30:], "avg": mavg(vals)[-30:],
+                       "recent": round(statistics.mean(recent), 2) if recent else None, "change": change}
+    maps = {}
+    for r in reps:
+        k = r.get("map") if game == "cs2" else (r.get("hero") or "?")
+        m = maps.setdefault(k, {"matches": 0, "wins": 0, "kd": [], "adr": []})
+        m["matches"] += 1
+        m["wins"] += 1 if r.get("result") == "Vinst" else 0
+        m["kd"].append(r.get("kd") if game == "cs2" else r.get("kda") or 0)
+        m["adr"].append(r.get("adr") if game == "cs2" else r.get("gpm") or 0)
+    table = sorted([{"key": k, "name": map_name(k) if game == "cs2" else str(k).replace("_", " ").title(), "matches": v["matches"],
+                     "winrate": round(100 * v["wins"] / v["matches"]), "kd": round(statistics.mean(v["kd"]), 2),
+                     "adr": round(statistics.mean(v["adr"]))} for k, v in maps.items()], key=lambda x: -x["matches"])
+    weak = {}
+    for r in reps[-10:]:
+        for t in r.get("tips", []):
+            if t["title"] != "Fortsätt så":
+                weak[t["title"]] = weak.get(t["title"], 0) + 1
+    weak = sorted(weak.items(), key=lambda x: -x[1])
+    wins = sum(1 for r in reps[-10:] if r.get("result") == "Vinst")
+    return {"game": game, "matches": len(reps), "series": series, "maps": table, "weak": weak,
+            "winrate10": round(100 * wins / len(reps[-10:])) if reps else None}
+
+
+def training_plan(prog):
+    game = prog["game"]
+    top_map = next((m for m in prog["maps"] if m["key"]), None) if game == "cs2" else None
+    mp, mpid = (top_map["name"], top_map["key"]) if top_map else ("Mirage", "de_mirage")
+    focus = []
+    for title, n in prog["weak"][:3]:
+        d = DRILLS.get(title)
+        if not d:
+            continue
+        focus.append({"title": title, "count": n, "why": d["why"],
+                      "steps": [x.replace("{map}", mp) for x in d["steps"]],
+                      "actions": [(lbl_.replace("{map}", mp), [c.replace("{map}", mp).replace("{mapid}", mpid) for c in cmd]) for lbl_, cmd in d["actions"]]})
+    goal = load_goal(game)
+    if not goal or goal.get("game") != game:
+        goal = suggest_goal(prog)
+    return {"focus": focus, "warmup": WARMUP if game == "cs2" else [], "goal": goal, "map": mp}
+
+
+def suggest_goal(prog):
+    """Ett mätbart mål för veckan: förbättra den svagaste siffran med cirka 8 %."""
+    s = prog["series"]
+    key = "adr" if prog["game"] == "cs2" else "gpm"
+    weak = [t for t, _ in prog["weak"]]
+    if prog["game"] == "cs2" and "Siktet i huvudhöjd" in weak[:2]:
+        key = "hs_pct"
+    elif prog["game"] == "dota2" and "Farma bättre i lanen" in weak[:2]:
+        key = "lh10"
+    now = s.get(key, {}).get("recent")
+    if now is None:
+        return None
+    target = round(now * 1.08 + (0 if key != "hs_pct" else 1))
+    return {"game": prog["game"], "metric": key, "label": s[key]["label"], "start": now, "target": target,
+            "since": time.strftime("%Y-%m-%d %H:%M"), "suggested": True}
+
+
+def load_goal(game):
+    try:
+        g = json.load(open(GOAL, encoding="utf-8"))
+        return g.get(game)
+    except (OSError, ValueError):
+        return None
+
+
+def save_goal(goal):
+    try:
+        all_ = json.load(open(GOAL, encoding="utf-8"))
+    except (OSError, ValueError):
+        all_ = {}
+    if goal:
+        goal = {**goal, "suggested": False}
+        all_[goal["game"]] = goal
+    os.makedirs(BASE, exist_ok=True)
+    json.dump(all_, open(GOAL, "w", encoding="utf-8"), ensure_ascii=False)
+
+
+def goal_progress(goal):
+    if not goal:
+        return None
+    reps = [r for r in load_reports(goal["game"]) if r.get("date", "") >= goal["since"] and r.get(goal["metric"]) is not None]
+    if not reps:
+        return {"matches": 0, "now": None, "frac": 0.0}
+    now = round(statistics.mean(r[goal["metric"]] for r in reps[-10:]), 1)
+    span = (goal["target"] - goal["start"]) or 1
+    return {"matches": len(reps), "now": now, "frac": max(0.0, min(1.0, (now - goal["start"]) / span))}
+
+
+def cmd_plan(as_json=False):
+    out = {}
+    for g in ("cs2", "dota2"):
+        pr = progress(g)
+        if pr["matches"]:
+            out[g] = {"progress": {k: v for k, v in pr.items() if k != "series"} | {"series": {k: {x: v[x] for x in ("label", "recent", "change")} for k, v in pr["series"].items()}},
+                      "plan": training_plan(pr)}
+    if as_json:
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+        return 0
+    if not out:
+        print("Inga matcher analyserade än.")
+        return 0
+    for g, v in out.items():
+        pr, pl = v["progress"], v["plan"]
+        print(f"== {'CS2' if g == 'cs2' else 'Dota 2'}: {pr['matches']} matcher · vinst {pr['winrate10']} % senaste 10")
+        for k, s_ in pr["series"].items():
+            ch = f" ({'+' if (s_['change'] or 0) >= 0 else ''}{s_['change']} %)" if s_["change"] is not None else ""
+            print(f"   {s_['label']}: {s_['recent']}{ch}")
+        if pl["goal"]:
+            print(f"   Veckans mål: {pl['goal']['label']} {pl['goal']['start']} → {pl['goal']['target']}")
+        for f in pl["focus"]:
+            print(f"   Fokus: {f['title']} ({f['count']} av 10 matcher)")
+            for st in f["steps"]:
+                print(f"     - {st}")
+    return 0
+
+
+def progress_gui(game="cs2", app=None):
+    from PyQt6.QtCore import QPointF, QRectF, Qt
+    from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
+    from PyQt6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+                                 QScrollArea, QVBoxLayout, QWidget)
+
+    def lbl(text, style="", wrap=False):
+        w = QLabel(text)
+        w.setStyleSheet(style)
+        w.setWordWrap(wrap)
+        w.setTextFormat(Qt.TextFormat.RichText)
+        return w
+
+    class Chart(QWidget):
+        def __init__(self, s):
+            super().__init__()
+            self.s = s
+            self.setMinimumHeight(150)
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            v, avg = self.s["values"], self.s["avg"]
+            p.setPen(QColor("#8a8a8a"))
+            p.setFont(QFont("Inter", 10, QFont.Weight.Bold))
+            p.drawText(QRectF(0, 0, self.width(), 16), Qt.AlignmentFlag.AlignLeft, self.s["label"].upper())
+            if self.s["recent"] is not None:
+                ch = self.s["change"]
+                good = ch is not None and ((ch >= 0) == self.s["better_high"])
+                p.setPen(QColor(LIME if good else ("#ff6b6b" if ch is not None else "#cfcfcf")))
+                txt = f"{self.s['recent']:g}" + (f"  {'▲' if ch >= 0 else '▼'} {abs(ch)} %" if ch is not None else "")
+                p.drawText(QRectF(0, 0, self.width(), 16), Qt.AlignmentFlag.AlignRight, txt)
+            if len(v) < 2:
+                p.setPen(QColor("#6a6a6a"))
+                p.setFont(QFont("Inter", 10))
+                p.drawText(QRectF(0, 40, self.width(), 40), Qt.AlignmentFlag.AlignCenter, "Spela fler matcher för att se kurvan")
+                return
+            lo, hi = min(v + avg), max(v + avg)
+            span = (hi - lo) or 1
+            top, h, W = 26, self.height() - 34, self.width() - 12
+
+            def pt(i, x):
+                return QPointF(6 + i * W / (len(v) - 1), top + h - (x - lo) / span * h)
+            p.setPen(QPen(QColor("#1f1f1f"), 1))
+            for k in range(4):
+                y = top + h * k / 3
+                p.drawLine(QPointF(6, y), QPointF(6 + W, y))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#3a3a3a"))
+            for i, x in enumerate(v):
+                p.drawEllipse(pt(i, x), 3, 3)
+            path = QPainterPath(pt(0, avg[0]))
+            for i, x in enumerate(avg[1:], 1):
+                path.lineTo(pt(i, x))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(LIME), 2.4))
+            p.drawPath(path)
+            p.end()
+
+    class GoalBar(QWidget):
+        def __init__(self, frac):
+            super().__init__()
+            self.frac = frac
+            self.setFixedHeight(10)
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#222"))
+            p.drawRoundedRect(QRectF(0, 0, self.width(), 10), 5, 5)
+            p.setBrush(QColor(LIME))
+            p.drawRoundedRect(QRectF(0, 0, max(10, self.width() * self.frac), 10), 5, 5)
+            p.end()
+
+    def frame(name="tile"):
+        f = QFrame()
+        f.setObjectName(name)
+        lay = QVBoxLayout(f)
+        lay.setContentsMargins(16, 14, 16, 14)
+        return f, lay
+
+    class Progress(QWidget):
+        def __init__(self, game):
+            super().__init__()
+            self.setWindowTitle("xhu Coach – utveckling och träningsplan")
+            self.resize(1100, 820)
+            self.setStyleSheet(f"""
+            QWidget {{ background:#0b0b0b; color:#ececec; font-family: Inter, 'Noto Sans', sans-serif; font-size: 13px; }}
+            QLabel {{ background: transparent; }}
+            QFrame#tile {{ background:#141414; border:1px solid #262626; border-radius:14px; }}
+            QFrame#focus {{ background:#121212; border:1px solid #262626; border-left:3px solid {LIME}; border-radius:12px; }}
+            QPushButton {{ background:#1c1c1c; border:1px solid #333; border-radius:10px; padding:8px 14px; }}
+            QPushButton:hover {{ border-color:{LIME}; }}
+            QPushButton#primary {{ background:{LIME}; color:#0a0a0a; border:none; font-weight:700; }}
+            QComboBox {{ background:#141414; border:1px solid #2c2c2c; border-radius:8px; padding:6px 10px; }}
+            QScrollArea {{ border:none; }}""")
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(22, 18, 22, 18)
+            head = QHBoxLayout()
+            logo = QLabel()
+            pm = QPixmap(LOGO)
+            if not pm.isNull():
+                logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            head.addWidget(logo)
+            head.addWidget(lbl("XHU COACH · UTVECKLING", "font-size:16px; font-weight:900; letter-spacing:1px;"))
+            head.addStretch(1)
+            self.sel = QComboBox()
+            self.sel.addItem("Counter-Strike 2", "cs2")
+            self.sel.addItem("Dota 2", "dota2")
+            self.sel.setCurrentIndex(0 if game == "cs2" else 1)
+            self.sel.currentIndexChanged.connect(lambda _: self.render())
+            head.addWidget(self.sel)
+            outer.addLayout(head)
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            self.body = QWidget()
+            self.bl = QVBoxLayout(self.body)
+            self.bl.setSpacing(14)
+            area.setWidget(self.body)
+            outer.addWidget(area, 1)
+            self.render()
+
+        def clear(self):
+            while self.bl.count():
+                it = self.bl.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+                elif it.layout():
+                    self._clear_layout(it.layout())
+
+        def _clear_layout(self, lay):
+            while lay.count():
+                it = lay.takeAt(0)
+                if it.widget():
+                    it.widget().deleteLater()
+                elif it.layout():
+                    self._clear_layout(it.layout())
+
+        def render(self):
+            self.clear()
+            game = self.sel.currentData()
+            pr = progress(game)
+            if pr["matches"] < 1:
+                self.bl.addWidget(lbl("Inga matcher än", "font-size:22px; font-weight:800;"))
+                self.bl.addWidget(lbl("Spela några matcher, så visar xhu Coach hur du utvecklas och vad du ska träna på.", "color:#a8a8a8;", True))
+                self.bl.addStretch(1)
+                return
+            plan = training_plan(pr)
+            self.bl.addWidget(lbl(f"{pr['matches']} analyserade matcher · vinst {pr['winrate10']} % av de senaste 10 · "
+                                  "grå punkter = varje match, grön linje = snitt av 5", "color:#8a8a8a;"))
+            g = QGridLayout()
+            g.setSpacing(12)
+            for i, (k, s_) in enumerate(pr["series"].items()):
+                f, lay = frame()
+                lay.addWidget(Chart(s_))
+                g.addWidget(f, i // 2, i % 2)
+            self.bl.addLayout(g)
+
+            # veckans mål
+            goal = plan["goal"]
+            if goal:
+                f, lay = frame()
+                gp = goal_progress(goal) if not goal.get("suggested") else None
+                row = QHBoxLayout()
+                row.addWidget(lbl(f"<span style='color:{LIME};font-weight:900;letter-spacing:1px'>VECKANS MÅL</span> &nbsp; "
+                                  f"<b style='font-size:18px'>{goal['label']}: {goal['start']:g} → {goal['target']:g}</b>"))
+                row.addStretch(1)
+                if goal.get("suggested"):
+                    b = QPushButton("Sätt som mitt mål")
+                    b.setObjectName("primary")
+                    b.clicked.connect(lambda _, g_=goal: (save_goal(g_), self.render()))
+                    row.addWidget(b)
+                else:
+                    b = QPushButton("Nytt mål")
+                    b.clicked.connect(lambda _, pr_=pr: (save_goal(suggest_goal(pr_)), self.render()))
+                    row.addWidget(b)
+                lay.addLayout(row)
+                if gp:
+                    lay.addWidget(GoalBar(gp["frac"]))
+                    lay.addWidget(lbl(f"Snitt sedan {goal['since'][:10]}: <b>{gp['now'] if gp['now'] is not None else '–'}</b> över {gp['matches']} matcher"
+                                      + (" · 🎯 Målet nått!" if gp["frac"] >= 1 else ""), "color:#a8a8a8;"))
+                else:
+                    lay.addWidget(lbl("Förslaget bygger på dina senaste 5 matcher. Sätt det som mål så följer xhu Coach utvecklingen.", "color:#8a8a8a;", True))
+                self.bl.addWidget(f)
+
+            # träningsplan
+            self.bl.addWidget(lbl("DIN TRÄNINGSPLAN", f"color:{LIME}; font-weight:900; letter-spacing:1px; margin-top:6px;"))
+            if not plan["focus"]:
+                self.bl.addWidget(lbl("Inga återkommande svagheter de senaste 10 matcherna. Bra jobbat – håll uppvärmningen nedan.", "color:#cfcfcf;", True))
+            for fo in plan["focus"]:
+                f, lay = frame("focus")
+                lay.addWidget(lbl(f"<b style='font-size:16px'>{fo['title']}</b> &nbsp;<span style='color:#8a8a8a'>i {fo['count']} av de senaste 10 matcherna</span>"))
+                lay.addWidget(lbl(fo["why"], "color:#a8a8a8;", True))
+                for st in fo["steps"]:
+                    lay.addWidget(lbl(f"<span style='color:{LIME}'>●</span>&nbsp; {st}", "color:#e0e0e0;", True))
+                if fo["actions"]:
+                    r2 = QHBoxLayout()
+                    for text, cmd in fo["actions"]:
+                        b = QPushButton(text)
+                        b.clicked.connect(lambda _, c=cmd: subprocess.Popen(c, start_new_session=True))
+                        r2.addWidget(b)
+                    r2.addStretch(1)
+                    lay.addLayout(r2)
+                self.bl.addWidget(f)
+            if plan["warmup"]:
+                f, lay = frame()
+                lay.addWidget(lbl(f"<span style='color:{LIME};font-weight:900;letter-spacing:1px'>UPPVÄRMNING FÖRE FÖRSTA MATCHEN · 17 MIN</span>"))
+                for name, mins, text in plan["warmup"]:
+                    lay.addWidget(lbl(f"<b>{mins} min · {name}</b> &nbsp;<span style='color:#a8a8a8'>{text}</span>"))
+                self.bl.addWidget(f)
+
+            # kartor / hjältar
+            f, lay = frame()
+            lay.addWidget(lbl(f"<span style='color:{LIME};font-weight:900;letter-spacing:1px'>{'KARTOR' if game == 'cs2' else 'HJÄLTAR'}</span>"))
+            grid = QGridLayout()
+            heads = ["", "Matcher", "Vinst", "K/D" if game == "cs2" else "KDA", "ADR" if game == "cs2" else "GPM"]
+            for c, h in enumerate(heads):
+                grid.addWidget(lbl(h, "color:#8a8a8a; font-size:11px;"), 0, c)
+            for r_, m in enumerate(pr["maps"][:8], 1):
+                col = LIME if m["winrate"] >= 55 else ("#ff6b6b" if m["winrate"] < 45 else "#e0e0e0")
+                for c, val in enumerate([f"<b>{m['name']}</b>", m["matches"], f"<span style='color:{col}'>{m['winrate']} %</span>", m["kd"], m["adr"]]):
+                    grid.addWidget(lbl(str(val)), r_, c)
+            lay.addLayout(grid)
+            if len(pr["maps"]) >= 2 and game == "cs2":
+                good = [m for m in pr["maps"] if m["matches"] >= 2]
+                if len(good) >= 2:
+                    best, worst = max(good, key=lambda m: m["winrate"]), min(good, key=lambda m: m["winrate"])
+                    lay.addWidget(lbl(f"Bäst på <b>{best['name']}</b> ({best['winrate']} %), svagast på <b>{worst['name']}</b> ({worst['winrate']} %). "
+                                      f"Lägg 10 minuter i Övning-läget på {worst['name']} den här veckan.", "color:#cfcfcf;", True))
+            self.bl.addWidget(f)
+            self.bl.addStretch(1)
+
+    own = app is None
+    app = app or QApplication.instance() or QApplication(sys.argv)
+    app.setDesktopFileName("xhu-coach")
+    w = Progress(game)
+    w.show()
+    return app, w
+
+
 # ------------------------------------------------------------------ fönster
 
 def gui(open_path=None):
@@ -514,6 +992,10 @@ def gui(open_path=None):
             self.list.setFixedWidth(250)
             self.list.currentItemChanged.connect(lambda cur, _: cur and self.show_report(cur.data(Qt.ItemDataRole.UserRole)))
             left.addWidget(self.list, 1)
+            prog_btn = QPushButton("Utveckling och träningsplan")
+            prog_btn.setObjectName("primary")
+            prog_btn.clicked.connect(self.open_progress)
+            left.addWidget(prog_btn)
             outer.addLayout(left)
             area = QScrollArea()
             area.setWidgetResizable(True)
@@ -524,6 +1006,10 @@ def gui(open_path=None):
             outer.addWidget(area, 1)
             self.reports = []
             self.load(open_path)
+
+        def open_progress(self):
+            game = (getattr(self, "cur", None) or {}).get("game", "cs2")
+            self._prog = progress_gui(game, QApplication.instance())[1]
 
         def load(self, select=None):
             self.reports = []
@@ -749,6 +1235,11 @@ def main():
     a = sys.argv[1:]
     if a and a[0] == "analyze" and len(a) >= 2:
         sys.exit(cmd_analyze(a[1], "--notify" in a))
+    if a and a[0] == "plan":
+        sys.exit(cmd_plan("--json" in a))
+    if a and a[0] == "progress":
+        app, w = progress_gui(a[1] if len(a) > 1 else "cs2")
+        sys.exit(app.exec())
     app, w = gui(a[1] if a and a[0] == "open" and len(a) > 1 else None)
     sys.exit(app.exec())
 
