@@ -88,6 +88,16 @@ def log(msg):
     print(f"[xhu-clipd] {msg}", flush=True)
 
 
+def mark_match_end():
+    """Signal till PT-läget (och andra) att en match precis tog slut."""
+    try:
+        os.makedirs(RUN, exist_ok=True)
+        with open(os.path.join(RUN, "match-end"), "w") as fh:
+            fh.write(str(time.time()))
+    except OSError:
+        pass
+
+
 def write_event(kind, **extra):
     os.makedirs(RUN, exist_ok=True)
     ev = {"t": round(time.time(), 2), "type": kind, **extra}
@@ -208,6 +218,8 @@ class DotaRecorder:
                         "level": hero.get("level", 0), "nw": pl.get("gold", 0)})
             self.next_sample = (int(clock // 60) + 1) * 60
         self.last = {"k": k, "d": d}
+        if state == "DOTA_GAMERULES_STATE_POST_GAME" and not self.finished:
+            mark_match_end()
         if state == "DOTA_GAMERULES_STATE_POST_GAME":
             win = mp.get("win_team")
             self.write({"type": "end", "t": time.time(), "clock": clock, "won": bool(win and win == pl.get("team_name")),
@@ -550,6 +562,10 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 log(f"fel i Dota-data: {e}")
             return
+        mphase = (data.get("map") or {}).get("phase")
+        if mphase == "gameover" and getattr(Handler, "last_phase", None) != "gameover":
+            mark_match_end()
+        Handler.last_phase = mphase
         try:
             CS2.update(data)
         except Exception as e:  # spelet ska aldrig kunna krascha tjänsten

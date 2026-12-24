@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""xhu PT-läge – pauser, vatten och rörlighet medan du spelar.
+"""xhu PT-läge – rörlighet, pauser, vatten och dagliga mål för gamers.
 
-  xhu-pt daemon        bakgrundstjänsten (xhu-pt.service)
-  xhu-pt ovning [snabb] öppnar ett övningspass med timer
-  xhu-pt status        speltid idag och nästa påminnelse
+  xhu-pt                 öppnar PT-panelen (idag, vecka, mål)
+  xhu-pt ovning [typ]    startar ett pass: match, snabb, gamer, lang, handleder, ogon
+  xhu-pt vatten          loggar ett glas vatten (Meta+Alt+W)
+  xhu-pt status [--json] dagens siffror
+  xhu-pt daemon          bakgrundstjänsten (xhu-pt.service)
 
-Påminnelserna kommer bara när du spelar, och i CS2 väntar de tills rundan är slut.
-Inställningar: ~/.config/xhu/features.conf (XHU_PT, XHU_PT_BREAK, XHU_PT_WATER).
+Påminnelserna kommer bara när du spelar. I CS2 väntar de tills rundan är slut, och när
+en match tar slut (CS2, Dota 2) får du förslag på ett kort pass innan nästa.
+Inställningar: ~/.config/xhu/features.conf
 """
+import datetime as dt
 import json
 import os
+import random
 import shlex
 import subprocess
 import sys
@@ -22,29 +27,55 @@ DATA = os.path.join(HOME, ".local/share/xhu/pt")
 LIME = "#BFFF00"
 LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
 
-# Övningar: (namn, instruktion, sekunder). Lugnt tempo, inget ska göra ont.
-PASS = {
-    "gamer": ("Gamer-rörlighet · 3,5 min", [
-        ("Res dig upp", "Ställ dig upp, skaka loss axlarna och ta tre djupa andetag.", 20),
-        ("Nackrotation", "Vrid långsamt huvudet åt höger, sedan åt vänster. Håll hakan i samma höjd.", 30),
-        ("Axelrullningar", "Rulla axlarna bakåt i stora, långsamma cirklar.", 30),
-        ("Bröstöppnare", "Fläta ihop händerna bakom ryggen, sträck armarna och lyft bröstet lätt.", 30),
-        ("Handleder – höger", "Sträck fram höger arm med handflatan uppåt och dra försiktigt fingrarna mot dig.", 20),
-        ("Handleder – vänster", "Samma sak med vänster arm.", 20),
-        ("Höftböjare – höger", "Ta ett långt steg bakåt med höger ben, sänk dig lätt och skjut fram höften.", 30),
-        ("Höftböjare – vänster", "Byt ben och gör samma sak på vänster sida.", 30),
-        ("Ögonpaus 20-20-20", "Titta på något minst 6 meter bort och blinka några gånger.", 20),
-    ]),
-    "snabb": ("Snabbpaus · 1 min", [
-        ("Res dig upp", "Ställ dig upp och ta tre djupa andetag.", 15),
-        ("Axelrullningar", "Rulla axlarna bakåt i stora cirklar.", 15),
-        ("Handleder", "Knyt och öppna händerna, rulla sedan handlederna åt båda hållen.", 15),
-        ("Ögonpaus", "Titta på något långt bort och blinka.", 15),
-    ]),
+DEFAULTS = {
+    "XHU_PT": "yes", "XHU_PT_BREAK": "60", "XHU_PT_WATER": "45", "XHU_PT_MATCH": "yes",
+    "XHU_PT_GOAL_WATER": "8", "XHU_PT_GOAL_MOBILITY": "10", "XHU_PT_GOAL_BREAKS": "1",
 }
 
+# ---------- övningar ----------
+# (id, namn, instruktion, sekunder, område). Lugnt tempo – inget ska göra ont.
+EXERCISES = [
+    ("upp", "Res dig upp", "Ställ dig upp, skaka loss axlarna och ta tre djupa andetag.", 20, "andning"),
+    ("andning", "Boxandning", "Andas in 4 sekunder, håll 4, andas ut 4, håll 4. Upprepa lugnt.", 32, "andning"),
+    ("nackrot", "Nackrotation", "Vrid långsamt huvudet åt höger, sedan åt vänster. Håll hakan i samma höjd.", 30, "nacke"),
+    ("haka", "Hakindrag", "Dra hakan rakt bakåt, som en dubbelhaka. Håll 3 sekunder, släpp. Bra för 'gamer-nacke'.", 30, "nacke"),
+    ("nacksida", "Nacke åt sidan", "Luta örat mot axeln, håll 10 sekunder per sida. Låt axeln hänga ner.", 30, "nacke"),
+    ("axelrull", "Axelrullningar", "Rulla axlarna bakåt i stora, långsamma cirklar.", 30, "axlar"),
+    ("brost", "Bröstöppnare", "Fläta ihop händerna bakom ryggen, sträck armarna och lyft bröstet lätt.", 30, "axlar"),
+    ("dorr", "Dörrkarmsstretch", "Underarmen mot en dörrkarm i axelhöjd, kliv lätt framåt. Byt arm halvvägs.", 40, "axlar"),
+    ("skulder", "Skulderbladsklämning", "Dra ihop skulderbladen bakåt och nedåt, håll 3 sekunder, släpp. Tio gånger.", 30, "axlar"),
+    ("hand-h", "Handled – sträck höger", "Höger arm rakt fram, handflatan uppåt. Dra fingrarna försiktigt mot dig.", 20, "handleder"),
+    ("hand-v", "Handled – sträck vänster", "Samma sak med vänster arm.", 20, "handleder"),
+    ("handbak", "Handled – baksidan", "Arm rakt fram, handflatan nedåt. Tryck försiktigt handen nedåt. 10 s per arm.", 25, "handleder"),
+    ("fingrar", "Fingrar och nävar", "Knyt händerna hårt, spreta sedan ut fingrarna så mycket du kan. Upprepa.", 20, "handleder"),
+    ("tummar", "Tumstretch", "Dra försiktigt tummen bakåt mot handleden, 8 sekunder per hand.", 20, "handleder"),
+    ("rygg-vrid", "Bålrotation", "Sitt eller stå rakt, vrid överkroppen åt höger och vänster. Andas ut i vridningen.", 30, "rygg"),
+    ("katt", "Katt och ko (stående)", "Händerna på knäna, runda ryggen uppåt, svanka sedan lätt. Långsamt.", 30, "rygg"),
+    ("sidobojn", "Sidoböjning", "Armen över huvudet, luta dig åt sidan. Byt sida halvvägs.", 30, "rygg"),
+    ("hoft-h", "Höftböjare – höger", "Ta ett långt steg bakåt med höger ben, sänk dig lätt och skjut fram höften.", 30, "hoft"),
+    ("hoft-v", "Höftböjare – vänster", "Byt ben och gör samma sak på vänster sida.", 30, "hoft"),
+    ("knaboj", "Lätta knäböj", "Tio lugna knäböj. Sätt dig bakåt som mot en stol, hälarna i golvet.", 35, "ben"),
+    ("vader", "Vadpress", "Gå upp på tå och sänk långsamt. Femton gånger – bra för blodcirkulationen.", 25, "ben"),
+    ("ogon", "Ögonpaus 20-20-20", "Titta på något minst 6 meter bort och blinka några gånger.", 20, "ogon"),
+    ("ogonrull", "Ögonrörelser", "Titta upp, ner, höger, vänster och i cirklar – utan att vrida huvudet.", 20, "ogon"),
+    ("palm", "Handflator över ögonen", "Gnid händerna varma och lägg dem över slutna ögon. Andas lugnt.", 20, "ogon"),
+]
+EX = {e[0]: e for e in EXERCISES}
+AREA_SV = {"nacke": "Nacke", "axlar": "Axlar", "handleder": "Handleder", "rygg": "Rygg", "hoft": "Höfter",
+           "ben": "Ben", "ogon": "Ögon", "andning": "Andning"}
 
-def feature(key, default):
+FIXED = {
+    "gamer": ("Gamer-rörlighet · 3,5 min", ["upp", "nackrot", "axelrull", "brost", "hand-h", "hand-v", "hoft-h", "hoft-v", "ogon"]),
+    "snabb": ("Snabbpaus · 1,5 min", ["upp", "axelrull", "fingrar", "ogon"]),
+    "handleder": ("Handleder och händer · 2 min", ["fingrar", "hand-h", "hand-v", "handbak", "tummar", "fingrar"]),
+    "ogon": ("Ögon och andning · 1,5 min", ["ogon", "ogonrull", "palm", "andning"]),
+}
+KIND_SV = {"match": "Mellan matcher", "snabb": "Snabbpaus", "gamer": "Gamer-rörlighet", "lang": "Långt pass",
+           "handleder": "Handleder", "ogon": "Ögon och andning"}
+
+
+def feature(key, default=None):
+    default = DEFAULTS.get(key, "") if default is None else default
     try:
         for line in open(FEATURES, encoding="utf-8"):
             if line.startswith(key + "="):
@@ -55,27 +86,148 @@ def feature(key, default):
     return default
 
 
-def today_file():
-    return os.path.join(DATA, time.strftime("%Y-%m-%d") + ".json")
-
-
-def load_today():
+def ifeature(key):
     try:
-        return json.load(open(today_file(), encoding="utf-8"))
+        return int(float(feature(key)))
+    except ValueError:
+        return int(DEFAULTS[key])
+
+
+def set_feature(key, value):
+    try:
+        lines = open(FEATURES, encoding="utf-8").read().splitlines()
+    except OSError:
+        lines = []
+    out, found = [], False
+    for line in lines:
+        if line.startswith(key + "="):
+            out.append(f"{key}={shlex.quote(str(value))}")
+            found = True
+        else:
+            out.append(line)
+    if not found:
+        out.append(f"{key}={shlex.quote(str(value))}")
+    os.makedirs(os.path.dirname(FEATURES), exist_ok=True)
+    with open(FEATURES + ".tmp", "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    os.replace(FEATURES + ".tmp", FEATURES)
+
+
+# ---------- data per dag ----------
+def day_file(day):
+    return os.path.join(DATA, day + ".json")
+
+
+def load_day(day=None):
+    day = day or time.strftime("%Y-%m-%d")
+    try:
+        d = json.load(open(day_file(day), encoding="utf-8"))
     except (OSError, ValueError):
-        return {"played": 0, "breaks": 0, "reminders": 0}
+        d = {}
+    for k, v in {"played": 0, "breaks": 0, "reminders": 0, "water": 0, "mobility": 0, "longest": 0, "passes": []}.items():
+        d.setdefault(k, v if not isinstance(v, list) else [])
+    return d
 
 
-def save_today(d):
+def save_day(d, day=None):
     os.makedirs(DATA, exist_ok=True)
-    json.dump(d, open(today_file(), "w", encoding="utf-8"))
+    day = day or time.strftime("%Y-%m-%d")
+    tmp = day_file(day) + ".tmp"
+    json.dump(d, open(tmp, "w", encoding="utf-8"))
+    os.replace(tmp, day_file(day))
 
 
-def fmt(secs):
-    h, m = divmod(int(secs) // 60, 60)
-    return f"{h} h {m} min" if h else f"{m} min"
+def update_day(fn):
+    d = load_day()
+    fn(d)
+    save_day(d)
+    return d
 
 
+def score(d):
+    """Hälsopoäng 0–100: pauser per speltimme, vatten och rörlighet mot dina mål."""
+    hours = d["played"] / 3600
+    parts = []
+    if hours >= 0.25:
+        parts.append(min(1.0, d["breaks"] / max(1.0, hours * ifeature("XHU_PT_GOAL_BREAKS"))))
+    parts.append(min(1.0, d["water"] / max(1, ifeature("XHU_PT_GOAL_WATER"))))
+    parts.append(min(1.0, d["mobility"] / 60 / max(1, ifeature("XHU_PT_GOAL_MOBILITY"))))
+    return round(100 * sum(parts) / len(parts))
+
+
+def week(days=7):
+    out = []
+    for i in range(days - 1, -1, -1):
+        day = (dt.date.today() - dt.timedelta(days=i)).isoformat()
+        d = load_day(day)
+        out.append({"day": day, **{k: d[k] for k in ("played", "breaks", "water", "mobility", "longest")}, "score": score(d),
+                    "active": d["played"] > 0 or d["water"] > 0 or d["mobility"] > 0})
+    return out
+
+
+def streak():
+    """Dagar i rad med minst 70 poäng. Dagar utan något alls hoppas över, och idag räknas bara om den redan är bra."""
+    n, quiet = 0, 0
+    for i in range(365):
+        d = load_day((dt.date.today() - dt.timedelta(days=i)).isoformat())
+        if not (d["played"] > 0 or d["water"] > 0 or d["mobility"] > 0):
+            quiet += 1
+            if quiet > 30:
+                break
+            continue
+        quiet = 0
+        if score(d) >= 70:
+            n += 1
+        elif i > 0:
+            break
+    return n
+
+
+def recent_areas(days=2):
+    """Hur mycket varje område tränats senaste dagarna (för att variera passen)."""
+    count = {a: 0 for a in AREA_SV}
+    for i in range(days):
+        day = (dt.date.today() - dt.timedelta(days=i)).isoformat()
+        for p in load_day(day)["passes"]:
+            for ex in p.get("ex", []):
+                if ex in EX:
+                    count[EX[ex][4]] += 1
+    return count
+
+
+def build_pass(kind):
+    if kind in FIXED:
+        title, ids = FIXED[kind]
+        return title, [EX[i] for i in ids]
+    count = recent_areas()
+    rnd = random.Random(time.time())
+
+    used = set()
+
+    def least(areas, n):
+        order = sorted(areas, key=lambda a: (count[a], rnd.random()))
+        chosen = []
+        for a in order:
+            pool = [e for e in EXERCISES if e[4] == a and e[0] not in used and e[0] not in ("hand-h", "hand-v", "handbak", "ogon", "upp", "andning")]
+            if pool:
+                e = rnd.choice(pool)
+                chosen.append(e)
+                used.add(e[0])
+            if len(chosen) >= n:
+                break
+        return chosen
+
+    if kind == "lang":
+        steps = [EX["upp"]] + least(["nacke", "axlar", "rygg", "hoft", "ben"], 5)
+        steps += [EX["hand-h"], EX["hand-v"], EX["handbak"]] + least(["nacke", "axlar", "rygg", "hoft"], 3) + [EX["ogon"], EX["andning"]]
+        return "Långt pass efter lång session · ~7 min", steps
+    # mellan matcher: alltid handleder och ögon, plus två områden du gjort minst av
+    wrist = rnd.choice([e for e in EXERCISES if e[4] == "handleder"])
+    steps = [EX["upp"]] + least(["nacke", "axlar", "rygg", "hoft", "ben"], 2) + [wrist, EX["ogon"]]
+    return "Mellan matcher · 2 min", steps
+
+
+# ---------- spelstatus ----------
 def playing():
     return os.path.exists(os.path.join(RUN, "game"))
 
@@ -89,6 +241,13 @@ def mid_round():
         return "live" in open(p).read().split()[-1:]
     except OSError:
         return False
+
+
+def match_end_mtime():
+    try:
+        return os.path.getmtime(os.path.join(RUN, "match-end"))
+    except OSError:
+        return 0
 
 
 def notify(title, body, actions=(), critical=False, timeout_ms=15000):
@@ -108,22 +267,32 @@ def notify(title, body, actions=(), critical=False, timeout_ms=15000):
 
 
 def chime():
-    for snd in ("/usr/share/sounds/xhu/stereo/bell.oga", "/usr/share/sounds/freedesktop/stereo/bell.oga", "/usr/share/sounds/freedesktop/stereo/message.oga"):
+    for snd in ("/usr/share/sounds/xhu/stereo/bell.oga", "/usr/share/sounds/freedesktop/stereo/bell.oga"):
         if os.path.exists(snd):
             subprocess.Popen(["pw-play", "--volume", "0.4", snd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
 
 
-def ask_break(minutes, today):
+def start_pass(kind):
+    subprocess.Popen([sys.argv[0] if os.path.isabs(sys.argv[0]) else "/usr/bin/xhu-pt", "ovning", kind], start_new_session=True)
+
+
+def log_water(n=1, quiet=False):
+    d = update_day(lambda d: d.__setitem__("water", d["water"] + n))
+    if not quiet:
+        goal = ifeature("XHU_PT_GOAL_WATER")
+        left = max(0, goal - d["water"])
+        notify(f"💧 {d['water']} av {goal} glas idag", "Målet klart – snyggt!" if not left else f"{left} kvar till dagens mål.", timeout_ms=5000)
+    return d
+
+
+def ask_break(minutes):
     chime()
     act = notify(f"Dags för en paus – {minutes} min spel",
-                 "Res dig och gör 3 minuter rörlighet. Kroppen och siktet tackar dig.",
-                 actions=(("ovning", "Starta övning"), ("snabb", "Snabbpaus 1 min"), ("later", "Om 10 min")),
-                 critical=True)
-    if act in ("ovning", "snabb"):
-        subprocess.Popen([sys.argv[0], "ovning"] + (["snabb"] if act == "snabb" else []), start_new_session=True)
-        today["breaks"] += 1
-        save_today(today)
+                 "Res dig och gör ett kort pass. Kroppen och siktet tackar dig.",
+                 actions=(("match", "Pass 2 min"), ("snabb", "Snabbpaus 1,5 min"), ("later", "Om 10 min")), critical=True)
+    if act in ("match", "snabb"):
+        start_pass(act)
         return 0
     if act == "later":
         return 10 * 60
@@ -131,182 +300,247 @@ def ask_break(minutes, today):
 
 
 def daemon():
-    session = 0.0          # sammanhängande speltid
-    since_break = 0.0
-    since_water = 0.0
-    idle = 0.0
+    session = since_break = since_water = idle = 0.0
     snooze_until = 0.0
-    pending = []           # påminnelser som väntar på att rundan ska ta slut
+    pending = []
     last = time.time()
     was_playing = False
+    seen_match_end = match_end_mtime()
+    last_match_offer = 0.0
     while True:
         time.sleep(20)
         now = time.time()
-        dt = min(now - last, 60)
+        step = min(now - last, 60)
         last = now
-        if feature("XHU_PT", "yes") != "yes":
+        if feature("XHU_PT") != "yes":
             pending.clear()
             continue
-        today = load_today()
+        today = load_day()
+        # ett pass räknas som paus
+        last_pass = max([p.get("t", 0) for p in today["passes"]] or [0])
+        if last_pass > now - 60:
+            since_break = 0
         if playing():
             was_playing = True
             idle = 0
-            session += dt
-            since_break += dt
-            since_water += dt
-            today["played"] = today.get("played", 0) + dt
-            save_today(today)
-            brk = int(feature("XHU_PT_BREAK", "60")) * 60
-            wat = int(feature("XHU_PT_WATER", "45")) * 60
-            if since_break >= brk and "break" not in pending and now >= snooze_until:
+            session += step
+            since_break += step
+            since_water += step
+            today["played"] += step
+            today["longest"] = max(today["longest"], since_break)
+            save_day(today)
+            brk = ifeature("XHU_PT_BREAK") * 60
+            wat = ifeature("XHU_PT_WATER") * 60
+            me = match_end_mtime()
+            if me > seen_match_end:
+                seen_match_end = me
+                if feature("XHU_PT_MATCH") == "yes" and since_break >= 15 * 60 and now - last_match_offer > 20 * 60:
+                    pending.insert(0, "match")
+            if brk > 0 and since_break >= brk and "break" not in pending and now >= snooze_until:
                 pending.append("break")
             if wat > 0 and since_water >= wat and "water" not in pending:
                 pending.append("water")
             if pending and not mid_round():
                 kind = pending.pop(0)
                 if kind == "water":
-                    notify("💧 Drick ett glas vatten", "Vätska håller fokus och reaktionstid uppe.", timeout_ms=8000)
+                    act = notify("💧 Drick ett glas vatten", "Vätska håller fokus och reaktionstid uppe.",
+                                 actions=(("drack", "Drack ett glas ✓"),), timeout_ms=12000)
+                    if act == "drack":
+                        log_water(1, quiet=True)
                     since_water = 0
+                elif kind == "match":
+                    last_match_offer = now
+                    chime()
+                    act = notify("Matchen är slut – 2 min rörlighet?", "Perfekt läge innan nästa match: handleder, ögon och lite rörelse.",
+                                 actions=(("match", "Starta pass"), ("no", "Inte nu")))
+                    if act == "match":
+                        start_pass("match")
                 else:
-                    later = ask_break(int(since_break // 60), today)
+                    later = ask_break(int(since_break // 60))
                     if later:
                         snooze_until = time.time() + later
                     else:
                         since_break = 0
-                today["reminders"] = today.get("reminders", 0) + 1
-                save_today(today)
+                update_day(lambda d: d.__setitem__("reminders", d["reminders"] + 1))
         else:
-            idle += dt
+            idle += step
             if was_playing and idle >= 60:
                 was_playing = False
                 if session >= 20 * 60:
+                    long = session >= 2 * 3600
                     act = notify(f"Bra spelat – {fmt(session)}",
-                                 f"Speltid idag: {fmt(today.get('played', 0))}. Avsluta med 3 minuter rörlighet?",
-                                 actions=(("ovning", "Starta övning"),))
-                    if act == "ovning":
-                        subprocess.Popen([sys.argv[0], "ovning"], start_new_session=True)
-                        today["breaks"] += 1
-                        save_today(today)
+                                 f"Speltid idag: {fmt(today['played'])} · poäng {score(today)}. Avsluta med ett pass?",
+                                 actions=(("lang" if long else "gamer", "Långt pass 7 min" if long else "Pass 3,5 min"), ("panel", "Visa dagen")))
+                    if act in ("lang", "gamer"):
+                        start_pass(act)
+                    elif act == "panel":
+                        subprocess.Popen(["/usr/bin/xhu-pt"], start_new_session=True)
             if idle >= 10 * 60:          # tio minuters paus räknas som vila
                 session = since_break = since_water = 0
                 pending.clear()
 
 
-def status():
-    t = load_today()
-    print(f"Speltid idag: {fmt(t.get('played', 0))} · pauser tagna: {t.get('breaks', 0)}")
-    print(f"PT-läge: {'på' if feature('XHU_PT', 'yes') == 'yes' else 'av'} · paus var "
-          f"{feature('XHU_PT_BREAK', '60')} min · vatten var {feature('XHU_PT_WATER', '45')} min")
+def fmt(secs):
+    h, m = divmod(int(secs) // 60, 60)
+    return f"{h} h {m} min" if h else f"{m} min"
 
 
-def ovning(kind="gamer"):
-    from PyQt6.QtCore import QRectF, Qt, QTimer
-    from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
-    from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+def status(as_json=False):
+    d = load_day()
+    info = {"played": int(d["played"]), "breaks": d["breaks"], "water": d["water"], "mobility": int(d["mobility"]),
+            "longest": int(d["longest"]), "score": score(d), "streak": streak(), "on": feature("XHU_PT") == "yes",
+            "goals": {"water": ifeature("XHU_PT_GOAL_WATER"), "mobility": ifeature("XHU_PT_GOAL_MOBILITY"), "breaks": ifeature("XHU_PT_GOAL_BREAKS")}}
+    if as_json:
+        print(json.dumps(info, ensure_ascii=False))
+        return
+    print(f"Speltid idag: {fmt(d['played'])} · pauser: {d['breaks']} · vatten: {d['water']}/{info['goals']['water']} glas · "
+          f"rörlighet: {int(d['mobility'] // 60)}/{info['goals']['mobility']} min")
+    print(f"Hälsopoäng: {info['score']} · streak: {info['streak']} dagar · längst utan paus: {fmt(d['longest'])}")
+    print(f"PT-läge: {'på' if info['on'] else 'av'} · paus var {feature('XHU_PT_BREAK')} min · vatten var {feature('XHU_PT_WATER')} min")
 
-    title, steps = PASS.get(kind, PASS["gamer"])
 
-    class Ring(QWidget):
+# ---------- grafik ----------
+STYLE = f"""
+QWidget {{ background:#0b0b0b; color:#ececec; font-family: Inter, 'Noto Sans', sans-serif; font-size: 13px; }}
+QLabel {{ background: transparent; }}
+QPushButton {{ background:#1a1a1a; border:1px solid #2e2e2e; border-radius:10px; padding:9px 16px; }}
+QPushButton:hover {{ border-color:{LIME}; }}
+QPushButton#primary {{ background:{LIME}; color:#0a0a0a; border:none; font-weight:800; }}
+QTabWidget::pane {{ border: none; }}
+QTabBar::tab {{ background: transparent; color:#9a9a9a; padding: 9px 18px; margin-right: 4px; border-radius: 10px; font-weight: 700; }}
+QTabBar::tab:selected {{ background: {LIME}; color: #000; }}
+QSpinBox {{ background:#121212; border:1px solid #2c2c2c; border-radius:8px; padding:6px 8px; min-width: 90px; }}
+QCheckBox::indicator {{ width: 18px; height: 18px; }}
+QFrame#card {{ background:#131313; border:1px solid #232323; border-radius:14px; }}
+"""
+
+
+def qt():
+    from PyQt6 import QtCore, QtGui, QtWidgets
+    return QtCore, QtGui, QtWidgets
+
+
+def header(QtWidgets, QtGui, QtCore, text):
+    h = QtWidgets.QHBoxLayout()
+    logo = QtWidgets.QLabel()
+    pm = QtGui.QPixmap(LOGO)
+    if not pm.isNull():
+        logo.setPixmap(pm.scaled(34, 34, QtCore.Qt.AspectRatioMode.KeepAspectRatio, QtCore.Qt.TransformationMode.SmoothTransformation))
+    h.addWidget(logo)
+    t = QtWidgets.QLabel(text)
+    t.setStyleSheet("font-size:16px; font-weight:900; letter-spacing:1px;")
+    h.addWidget(t)
+    h.addStretch(1)
+    return h
+
+
+def ovning(kind="match"):
+    QtCore, QtGui, QtWidgets = qt()
+    Qt = QtCore.Qt
+    title, steps = build_pass(kind)
+    started = time.time()
+
+    class Ring(QtWidgets.QWidget):
         def __init__(self):
             super().__init__()
             self.frac, self.text = 0.0, ""
             self.setFixedSize(220, 220)
 
         def paintEvent(self, _):
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            r = QRectF(14, 14, 192, 192)
-            p.setPen(QPen(QColor("#222"), 14))
+            p = QtGui.QPainter(self)
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            r = QtCore.QRectF(14, 14, 192, 192)
+            p.setPen(QtGui.QPen(QtGui.QColor("#222"), 14))
             p.drawEllipse(r)
-            pen = QPen(QColor(LIME), 14)
+            pen = QtGui.QPen(QtGui.QColor(LIME), 14)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
             p.drawArc(r, 90 * 16, int(-self.frac * 360 * 16))
-            p.setPen(QColor("#ffffff"))
-            p.setFont(QFont("Inter", 44, QFont.Weight.Bold))
+            p.setPen(QtGui.QColor("#ffffff"))
+            p.setFont(QtGui.QFont("Inter", 44, QtGui.QFont.Weight.Bold))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.text)
             p.end()
 
-    class Win(QWidget):
+    class Win(QtWidgets.QWidget):
         def __init__(self):
             super().__init__()
             self.setWindowTitle("xhu PT-läge")
-            self.setFixedSize(620, 600)
-            self.setStyleSheet(f"""
-                QWidget {{ background:#0b0b0b; color:#ececec; font-family: Inter, 'Noto Sans', sans-serif; }}
-                QLabel {{ background: transparent; }}
-                QPushButton {{ background:#1c1c1c; border:1px solid #333; border-radius:10px; padding:10px 18px; font-size:14px; }}
-                QPushButton:hover {{ border-color:{LIME}; }}
-                QPushButton#primary {{ background:{LIME}; color:#0a0a0a; border:none; font-weight:700; }}""")
-            v = QVBoxLayout(self)
+            self.setFixedSize(640, 620)
+            self.setStyleSheet(STYLE)
+            v = QtWidgets.QVBoxLayout(self)
             v.setContentsMargins(28, 22, 28, 22)
-            head = QHBoxLayout()
-            logo = QLabel()
-            pm = QPixmap(LOGO)
-            if not pm.isNull():
-                logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-            head.addWidget(logo)
-            t = QLabel("XHU PT-LÄGE")
-            t.setStyleSheet("font-size:16px; font-weight:800; letter-spacing:1px;")
-            head.addWidget(t)
-            head.addStretch(1)
-            self.count = QLabel()
+            head = header(QtWidgets, QtGui, QtCore, "XHU PT-LÄGE")
+            self.count = QtWidgets.QLabel()
             self.count.setStyleSheet("color:#8a8a8a;")
             head.addWidget(self.count)
             v.addLayout(head)
-            sub = QLabel(title)
+            sub = QtWidgets.QLabel(title)
             sub.setStyleSheet(f"color:{LIME}; font-size:13px; margin-top:4px;")
             v.addWidget(sub)
+            self.progress = QtWidgets.QLabel()
+            self.progress.setStyleSheet("color:#666; font-size:11px;")
+            v.addWidget(self.progress)
             v.addStretch(1)
             self.ring = Ring()
             v.addWidget(self.ring, 0, Qt.AlignmentFlag.AlignHCenter)
-            self.name = QLabel()
+            self.area = QtWidgets.QLabel()
+            self.area.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.area.setStyleSheet(f"color:{LIME}; font-size:11px; font-weight:800; letter-spacing:2px; margin-top:10px;")
+            v.addWidget(self.area)
+            self.name = QtWidgets.QLabel()
             self.name.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.name.setStyleSheet("font-size:26px; font-weight:800; margin-top:12px;")
+            self.name.setStyleSheet("font-size:26px; font-weight:800;")
             v.addWidget(self.name)
-            self.desc = QLabel()
+            self.desc = QtWidgets.QLabel()
             self.desc.setWordWrap(True)
             self.desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.desc.setStyleSheet("color:#c8c8c8; font-size:15px;")
             v.addWidget(self.desc)
-            self.next = QLabel()
+            self.next = QtWidgets.QLabel()
             self.next.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.next.setStyleSheet("color:#7a7a7a; font-size:12px; margin-top:6px;")
             v.addWidget(self.next)
             v.addStretch(1)
-            note = QLabel("Gör rörelserna lugnt. Sluta om något gör ont.")
+            note = QtWidgets.QLabel("Gör rörelserna lugnt. Sluta om något gör ont.")
             note.setAlignment(Qt.AlignmentFlag.AlignCenter)
             note.setStyleSheet("color:#6a6a6a; font-size:11px;")
             v.addWidget(note)
-            row = QHBoxLayout()
-            self.pause_btn = QPushButton("Pausa")
+            row = QtWidgets.QHBoxLayout()
+            self.pause_btn = QtWidgets.QPushButton("Pausa")
             self.pause_btn.clicked.connect(self.toggle)
-            skip = QPushButton("Hoppa över")
-            skip.clicked.connect(self.skip)
-            close = QPushButton("Klar")
-            close.setObjectName("primary")
-            close.clicked.connect(self.close)
-            row.addWidget(self.pause_btn)
-            row.addWidget(skip)
+            self.skip_btn = QtWidgets.QPushButton("Hoppa över")
+            self.skip_btn.clicked.connect(self.skip)
+            self.water_btn = QtWidgets.QPushButton("💧 +1 glas")
+            self.water_btn.clicked.connect(self.water)
+            self.close_btn = QtWidgets.QPushButton("Klar")
+            self.close_btn.setObjectName("primary")
+            self.close_btn.clicked.connect(self.close)
+            for b in (self.pause_btn, self.skip_btn):
+                row.addWidget(b)
             row.addStretch(1)
-            row.addWidget(close)
+            row.addWidget(self.water_btn)
+            row.addWidget(self.close_btn)
             v.addLayout(row)
-            self.i, self.left, self.running = 0, steps[0][2], True
-            self.timer = QTimer(self)
+            self.i, self.left, self.running, self.done_ex, self.saved = 0, steps[0][3], True, [], False
+            self.total = sum(s[3] for s in steps)
+            self.timer = QtCore.QTimer(self)
             self.timer.timeout.connect(self.tick)
             self.timer.start(1000)
             self.show_step()
 
         def show_step(self):
-            name, desc, secs = steps[self.i]
+            _, name, desc, secs, area = steps[self.i]
             self.name.setText(name)
             self.desc.setText(desc)
+            self.area.setText(AREA_SV.get(area, "").upper())
             self.count.setText(f"{self.i + 1} / {len(steps)}")
-            self.next.setText(f"Nästa: {steps[self.i + 1][0]}" if self.i + 1 < len(steps) else "Sista övningen")
+            self.next.setText(f"Nästa: {steps[self.i + 1][1]}" if self.i + 1 < len(steps) else "Sista övningen")
+            left = sum(s[3] for s in steps[self.i:]) - (secs - self.left)
+            self.progress.setText(f"{left // 60}:{left % 60:02d} kvar av passet")
             self.update_ring()
 
         def update_ring(self):
-            secs = steps[self.i][2]
+            secs = steps[self.i][3]
             self.ring.frac = 1 - self.left / secs
             self.ring.text = str(self.left)
             self.ring.update()
@@ -316,44 +550,383 @@ def ovning(kind="gamer"):
                 return
             self.left -= 1
             if self.left <= 0:
-                self.skip()
+                self.done_ex.append(steps[self.i][0])
+                self.skip(counted=True)
                 return
             self.update_ring()
+            left = sum(s[3] for s in steps[self.i:]) - (steps[self.i][3] - self.left)
+            self.progress.setText(f"{left // 60}:{left % 60:02d} kvar av passet")
 
-        def skip(self):
+        def skip(self, counted=False):
             if self.i + 1 >= len(steps):
-                self.timer.stop()
-                self.name.setText("Bra jobbat! 💪")
-                self.desc.setText("Drick lite vatten innan du kör vidare.")
-                self.next.setText("")
-                self.ring.frac, self.ring.text = 1.0, "✓"
-                self.ring.update()
+                self.finish()
                 return
             self.i += 1
-            self.left = steps[self.i][2]
+            self.left = steps[self.i][3]
             self.show_step()
+
+        def finish(self):
+            self.timer.stop()
+            d = self.record()
+            goal = ifeature("XHU_PT_GOAL_MOBILITY")
+            self.name.setText("Bra jobbat! 💪")
+            self.desc.setText(f"Rörlighet idag: {int(d['mobility'] // 60)} av {goal} min · hälsopoäng {score(d)}.\nDrick lite vatten innan du kör vidare.")
+            self.area.setText("PASSET ÄR KLART")
+            self.next.setText("")
+            self.progress.setText("")
+            self.ring.frac, self.ring.text = 1.0, "✓"
+            self.ring.update()
+            self.pause_btn.hide()
+            self.skip_btn.hide()
+
+        def record(self):
+            if self.saved:
+                return load_day()
+            self.saved = True
+            # tiden räknas från övningarna du faktiskt gjorde (plus påbörjad övning)
+            secs = sum(EX[e][3] for e in self.done_ex if e in EX)
+            if self.i < len(steps) and steps[self.i][0] not in self.done_ex[-1:]:
+                secs += max(0, steps[self.i][3] - self.left)
+            secs = int(min(secs, time.time() - started + 2))
+            if secs < 15:
+                return load_day()
+
+            def fn(d):
+                d["mobility"] += secs
+                d["breaks"] += 1
+                d["passes"].append({"t": time.time(), "kind": kind, "secs": secs, "ex": self.done_ex, "full": len(self.done_ex) >= len(steps) - 1})
+            return update_day(fn)
+
+        def water(self):
+            d = log_water(1, quiet=True)
+            self.water_btn.setText(f"💧 {d['water']}/{ifeature('XHU_PT_GOAL_WATER')}")
 
         def toggle(self):
             self.running = not self.running
             self.pause_btn.setText("Fortsätt" if not self.running else "Pausa")
 
-    app = QApplication.instance() or QApplication(sys.argv)
+        def closeEvent(self, e):
+            self.record()
+            e.accept()
 
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
     app.setDesktopFileName("xhu-pt")
     w = Win()
     w.show()
     return app, w
 
 
+def panel():
+    QtCore, QtGui, QtWidgets = qt()
+    Qt = QtCore.Qt
+
+    class Rings(QtWidgets.QWidget):
+        """Tre ringar: pauser, vatten, rörlighet."""
+        def __init__(self):
+            super().__init__()
+            self.vals = []
+            self.setMinimumHeight(210)
+
+        def set(self, vals):
+            self.vals = vals
+            self.update()
+
+        def paintEvent(self, _):
+            p = QtGui.QPainter(self)
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            n = max(1, len(self.vals))
+            w = self.width() / n
+            for i, (label, cur, goal, unit) in enumerate(self.vals):
+                cx = w * i + w / 2
+                r = QtCore.QRectF(cx - 70, 10, 140, 140)
+                p.setPen(QtGui.QPen(QtGui.QColor("#222"), 12))
+                p.drawEllipse(r)
+                frac = min(1.0, cur / goal) if goal else 0
+                pen = QtGui.QPen(QtGui.QColor(LIME if frac >= 1 else "#d8ff66"), 12)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(pen)
+                p.drawArc(r, 90 * 16, int(-frac * 360 * 16))
+                p.setPen(QtGui.QColor("#fff"))
+                p.setFont(QtGui.QFont("Inter", 22, QtGui.QFont.Weight.Black))
+                p.drawText(QtCore.QRectF(cx - 70, 48, 140, 40), Qt.AlignmentFlag.AlignCenter, f"{cur:g}")
+                p.setPen(QtGui.QColor("#8a8a8a"))
+                p.setFont(QtGui.QFont("Inter", 10))
+                p.drawText(QtCore.QRectF(cx - 70, 86, 140, 24), Qt.AlignmentFlag.AlignCenter, f"av {goal:g} {unit}")
+                p.setPen(QtGui.QColor(LIME))
+                p.setFont(QtGui.QFont("Inter", 10, QtGui.QFont.Weight.Bold))
+                p.drawText(QtCore.QRectF(cx - 90, 158, 180, 24), Qt.AlignmentFlag.AlignCenter, label.upper())
+            p.end()
+
+    class Bars(QtWidgets.QWidget):
+        """Veckan: speltid (grå) och hälsopoäng (lime) per dag."""
+        def __init__(self):
+            super().__init__()
+            self.days = []
+            self.setMinimumHeight(240)
+
+        def set(self, days):
+            self.days = days
+            self.update()
+
+        def paintEvent(self, _):
+            p = QtGui.QPainter(self)
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            if not self.days:
+                return
+            n = len(self.days)
+            W, H = self.width(), self.height() - 40
+            maxp = max([d["played"] for d in self.days] + [3600])
+            slot = W / n
+            names = ["mån", "tis", "ons", "tor", "fre", "lör", "sön"]
+            for i, d in enumerate(self.days):
+                x = slot * i + slot * 0.18
+                bw = slot * 0.3
+                ph = (d["played"] / maxp) * (H - 30)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QtGui.QColor("#2a2a2a"))
+                p.drawRoundedRect(QtCore.QRectF(x, H - ph, bw, ph), 5, 5)
+                sh = (d["score"] / 100) * (H - 30)
+                p.setBrush(QtGui.QColor(LIME))
+                p.drawRoundedRect(QtCore.QRectF(x + bw + 4, H - sh, bw, sh), 5, 5)
+                p.setPen(QtGui.QColor("#cfcfcf"))
+                p.setFont(QtGui.QFont("Inter", 9, QtGui.QFont.Weight.Bold))
+                if d["score"]:
+                    p.drawText(QtCore.QRectF(x + bw + 4 - 10, H - sh - 18, bw + 20, 16), Qt.AlignmentFlag.AlignCenter, str(d["score"]))
+                p.setPen(QtGui.QColor("#8a8a8a"))
+                p.setFont(QtGui.QFont("Inter", 9))
+                wd = names[dt.date.fromisoformat(d["day"]).weekday()]
+                p.drawText(QtCore.QRectF(slot * i, H + 6, slot, 16), Qt.AlignmentFlag.AlignCenter, wd)
+                p.drawText(QtCore.QRectF(slot * i, H + 20, slot, 16), Qt.AlignmentFlag.AlignCenter, fmt(d["played"]) if d["played"] else "–")
+            p.end()
+
+    def card():
+        f = QtWidgets.QFrame()
+        f.setObjectName("card")
+        lay = QtWidgets.QVBoxLayout(f)
+        lay.setContentsMargins(18, 16, 18, 16)
+        return f, lay
+
+    def stat(label):
+        w = QtWidgets.QLabel()
+        w.setTextFormat(Qt.TextFormat.RichText)
+        w.setProperty("label", label)
+        return w
+
+    def set_stat(w, value):
+        w.setText(f"<div style='color:#8a8a8a;font-size:11px;letter-spacing:1px'>{w.property('label').upper()}</div>"
+                  f"<div style='font-size:22px;font-weight:900'>{value}</div>")
+
+    class Panel(QtWidgets.QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("xhu PT-läge")
+            self.resize(860, 640)
+            self.setStyleSheet(STYLE)
+            v = QtWidgets.QVBoxLayout(self)
+            v.setContentsMargins(24, 20, 24, 20)
+            head = header(QtWidgets, QtGui, QtCore, "XHU PT-LÄGE")
+            self.score_lbl = QtWidgets.QLabel()
+            self.score_lbl.setTextFormat(Qt.TextFormat.RichText)
+            head.addWidget(self.score_lbl)
+            v.addLayout(head)
+            tabs = QtWidgets.QTabWidget()
+            v.addWidget(tabs, 1)
+
+            # --- idag
+            t1 = QtWidgets.QWidget()
+            l1 = QtWidgets.QVBoxLayout(t1)
+            c, cl = card()
+            self.rings = Rings()
+            cl.addWidget(self.rings)
+            row = QtWidgets.QHBoxLayout()
+            self.s_played, self.s_longest, self.s_streak, self.s_rem = stat("Speltid idag"), stat("Längst utan paus"), stat("Streak"), stat("Påminnelser")
+            for w in (self.s_played, self.s_longest, self.s_streak, self.s_rem):
+                row.addWidget(w)
+            cl.addLayout(row)
+            l1.addWidget(c)
+            c2, cl2 = card()
+            lab = QtWidgets.QLabel("STARTA ETT PASS")
+            lab.setStyleSheet(f"color:{LIME}; font-weight:900; letter-spacing:1px;")
+            cl2.addWidget(lab)
+            grid = QtWidgets.QGridLayout()
+            kinds = [("match", "Mellan matcher · 2 min"), ("snabb", "Snabbpaus · 1,5 min"), ("gamer", "Gamer-rörlighet · 3,5 min"),
+                     ("handleder", "Handleder · 2 min"), ("ogon", "Ögon och andning · 1,5 min"), ("lang", "Långt pass · 7 min")]
+            for i, (k, text) in enumerate(kinds):
+                b = QtWidgets.QPushButton(text)
+                if k == "match":
+                    b.setObjectName("primary")
+                b.clicked.connect(lambda _, k=k: start_pass(k))
+                grid.addWidget(b, i // 3, i % 3)
+            cl2.addLayout(grid)
+            wrow = QtWidgets.QHBoxLayout()
+            wb = QtWidgets.QPushButton("💧 Jag drack ett glas vatten")
+            wb.clicked.connect(lambda: (log_water(1, quiet=True), self.refresh()))
+            wrow.addWidget(wb)
+            hint = QtWidgets.QLabel("Tips: Meta+Alt+W loggar vatten direkt, även mitt i spelet.")
+            hint.setStyleSheet("color:#777; font-size:11px;")
+            wrow.addWidget(hint)
+            wrow.addStretch(1)
+            cl2.addLayout(wrow)
+            l1.addWidget(c2)
+            self.areas = QtWidgets.QLabel()
+            self.areas.setStyleSheet("color:#8a8a8a; font-size:12px;")
+            self.areas.setWordWrap(True)
+            l1.addWidget(self.areas)
+            l1.addStretch(1)
+            tabs.addTab(t1, "Idag")
+
+            # --- vecka
+            t2 = QtWidgets.QWidget()
+            l2 = QtWidgets.QVBoxLayout(t2)
+            c3, cl3 = card()
+            legend = QtWidgets.QLabel(f"<span style='color:#777'>■</span> speltid &nbsp; <span style='color:{LIME}'>■</span> hälsopoäng")
+            legend.setTextFormat(Qt.TextFormat.RichText)
+            cl3.addWidget(legend)
+            self.bars = Bars()
+            cl3.addWidget(self.bars)
+            l2.addWidget(c3)
+            row2 = QtWidgets.QHBoxLayout()
+            self.w_play, self.w_breaks, self.w_water, self.w_mob, self.w_best = (stat("Speltid veckan"), stat("Pass tagna"), stat("Vatten veckan"),
+                                                                                   stat("Rörlighet veckan"), stat("Bästa dag"))
+            for w in (self.w_play, self.w_breaks, self.w_water, self.w_mob, self.w_best):
+                row2.addWidget(w)
+            l2.addLayout(row2)
+            self.insight = QtWidgets.QLabel()
+            self.insight.setWordWrap(True)
+            self.insight.setStyleSheet("color:#cfcfcf; font-size:13px; margin-top:10px;")
+            l2.addWidget(self.insight)
+            l2.addStretch(1)
+            tabs.addTab(t2, "Vecka")
+
+            # --- mål
+            t3 = QtWidgets.QWidget()
+            l3 = QtWidgets.QVBoxLayout(t3)
+            c4, cl4 = card()
+            form = QtWidgets.QFormLayout()
+            self.inputs = {}
+            for key, label, lo, hi, suf in [("XHU_PT_GOAL_WATER", "Vatten per dag", 1, 20, " glas"),
+                                            ("XHU_PT_GOAL_MOBILITY", "Rörlighet per dag", 2, 60, " min"),
+                                            ("XHU_PT_GOAL_BREAKS", "Pauser per speltimme", 1, 4, " st"),
+                                            ("XHU_PT_BREAK", "Påminn om paus efter", 20, 180, " min spel"),
+                                            ("XHU_PT_WATER", "Påminn om vatten var", 0, 180, " min (0 = av)")]:
+                sp = QtWidgets.QSpinBox()
+                sp.setRange(lo, hi)
+                sp.setSuffix(suf)
+                sp.setValue(ifeature(key))
+                self.inputs[key] = sp
+                form.addRow(label, sp)
+            self.cb_match = QtWidgets.QCheckBox("Föreslå ett pass när en match tar slut (CS2, Dota 2)")
+            self.cb_match.setChecked(feature("XHU_PT_MATCH") == "yes")
+            self.cb_on = QtWidgets.QCheckBox("PT-läget är på")
+            self.cb_on.setChecked(feature("XHU_PT") == "yes")
+            cl4.addLayout(form)
+            cl4.addWidget(self.cb_match)
+            cl4.addWidget(self.cb_on)
+            save = QtWidgets.QPushButton("Spara mål")
+            save.setObjectName("primary")
+            save.clicked.connect(self.save)
+            self.saved_lbl = QtWidgets.QLabel()
+            r3 = QtWidgets.QHBoxLayout()
+            r3.addWidget(save)
+            r3.addWidget(self.saved_lbl)
+            r3.addStretch(1)
+            cl4.addLayout(r3)
+            info = QtWidgets.QLabel("Hälsopoängen (0–100) väger ihop pauser per speltimme, vatten och rörlighet mot dina mål. "
+                                    "70 poäng eller mer räknas som en bra dag och bygger din streak. Dagar utan spel bryter inte streaken.")
+            info.setWordWrap(True)
+            info.setStyleSheet("color:#8a8a8a; font-size:12px; margin-top:8px;")
+            cl4.addWidget(info)
+            l3.addWidget(c4)
+            l3.addStretch(1)
+            tabs.addTab(t3, "Mål")
+
+            self.refresh()
+            timer = QtCore.QTimer(self)
+            timer.timeout.connect(self.refresh)
+            timer.start(15000)
+
+        def save(self):
+            for k, sp in self.inputs.items():
+                set_feature(k, sp.value())
+            set_feature("XHU_PT_MATCH", "yes" if self.cb_match.isChecked() else "no")
+            on = self.cb_on.isChecked()
+            if (feature("XHU_PT") == "yes") != on:
+                subprocess.run(["/usr/bin/xhu-toggle", "pt", "on" if on else "off"], capture_output=True)
+                set_feature("XHU_PT", "yes" if on else "no")
+            self.saved_lbl.setText("✔ Sparat")
+            self.refresh()
+
+        def refresh(self):
+            d = load_day()
+            sc = score(d)
+            self.score_lbl.setText(f"<span style='color:#8a8a8a'>HÄLSOPOÄNG IDAG</span> <span style='font-size:24px;font-weight:900;color:{LIME}'>{sc}</span>")
+            hours = d["played"] / 3600
+            gb = max(1, round(hours * ifeature("XHU_PT_GOAL_BREAKS"))) if hours >= 0.25 else 1
+            self.rings.set([("Pauser", d["breaks"], gb, "st"), ("Vatten", d["water"], ifeature("XHU_PT_GOAL_WATER"), "glas"),
+                            ("Rörlighet", round(d["mobility"] / 60, 1), ifeature("XHU_PT_GOAL_MOBILITY"), "min")])
+            set_stat(self.s_played, fmt(d["played"]))
+            set_stat(self.s_longest, fmt(d["longest"]))
+            st = streak()
+            set_stat(self.s_streak, f"{st} {'dag' if st == 1 else 'dagar'} 🔥" if st else "0 dagar")
+            set_stat(self.s_rem, str(d["reminders"]))
+            cnt = recent_areas()
+            done = [f"{AREA_SV[a]} {n}" for a, n in sorted(cnt.items(), key=lambda x: -x[1]) if n]
+            missing = [AREA_SV[a] for a, n in cnt.items() if not n]
+            self.areas.setText(("Senaste två dagarna: " + " · ".join(done) if done else "Inga pass de senaste två dagarna.")
+                               + (f"\nInte tränat: {', '.join(missing)} – passet Mellan matcher väljer det du gjort minst av." if missing else ""))
+            wk = week()
+            self.bars.set(wk)
+            set_stat(self.w_play, fmt(sum(x["played"] for x in wk)))
+            set_stat(self.w_breaks, str(sum(x["breaks"] for x in wk)))
+            set_stat(self.w_water, f"{sum(x['water'] for x in wk)} glas")
+            set_stat(self.w_mob, f"{int(sum(x['mobility'] for x in wk) // 60)} min")
+            best = max(wk, key=lambda x: x["score"])
+            names = ["måndag", "tisdag", "onsdag", "torsdag", "fredag", "lördag", "söndag"]
+            set_stat(self.w_best, f"{names[dt.date.fromisoformat(best['day']).weekday()]} · {best['score']}" if best["score"] else "–")
+            self.insight.setText(insight(wk))
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
+    app.setDesktopFileName("xhu-pt")
+    w = Panel()
+    w.show()
+    return app, w
+
+
+def insight(wk):
+    """En konkret sak att förbättra, utifrån veckan."""
+    active = [d for d in wk if d["played"] > 0]
+    if not active:
+        return "Ingen speltid den här veckan än. När du spelar räknar PT-läget pauser, vatten och rörlighet åt dig."
+    hours = sum(d["played"] for d in active) / 3600
+    breaks = sum(d["breaks"] for d in active)
+    water = sum(d["water"] for d in active) / len(active)
+    longest = max(d["longest"] for d in active)
+    tips = []
+    if breaks / max(1, hours) < 0.6:
+        tips.append(f"Du tog {breaks} pauser på {hours:.0f} timmar spel. Sikta på en per timme – ett pass mellan matcherna räcker.")
+    if longest > 2 * 3600:
+        tips.append(f"Längsta passet utan paus var {fmt(longest)}. Efter 60–90 minuter sjunker reaktionstid och fokus.")
+    if water < ifeature("XHU_PT_GOAL_WATER") * 0.6:
+        tips.append(f"I snitt {water:.1f} glas vatten per speldag. Ställ ett glas bredvid tangentbordet och logga med Meta+Alt+W.")
+    if not tips:
+        tips.append("Riktigt bra vecka – pauser, vatten och rörlighet ligger nära dina mål. Fortsätt så! 💪")
+    return "  ".join(tips[:2])
+
+
 def main():
     a = sys.argv[1:]
-    if a and a[0] == "daemon":
+    cmd = a[0] if a else "panel"
+    if cmd == "daemon":
         daemon()
-    elif a and a[0] == "status":
-        status()
+    elif cmd == "status":
+        status("--json" in a)
+    elif cmd == "vatten":
+        log_water(1)
+    elif cmd == "ovning":
+        app, w = ovning(a[1] if len(a) > 1 else "match")
+        sys.exit(app.exec())
     else:
-        kind = a[1] if len(a) > 1 else "gamer"
-        app, w = ovning(kind)
+        app, w = panel()
         sys.exit(app.exec())
 
 

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=PT-läge: logga vatten
+Exec=/usr/bin/xhu-pt vatten
+Icon=xhu-pt
+NoDisplay=true

@@ -1,8 +1,17 @@
 [Desktop Entry]
 Type=Application
-Name=PT-läge – rörlighetspass
-Comment=3,5 minuter rörlighet för gamers med timer
-Exec=/usr/bin/xhu-pt ovning
+Name=PT-läge
+Comment=Rörlighetspass, pauser, vatten och dagliga mål för gamers
+Exec=/usr/bin/xhu-pt
 Icon=xhu-pt
 Categories=Game;Utility;
-Keywords=pt;paus;stretch;rörlighet;träning;
+Keywords=pt;paus;stretch;rörlighet;träning;vatten;hälsa;
+Actions=match;vatten;
+
+[Desktop Action match]
+Name=Pass mellan matcher (2 min)
+Exec=/usr/bin/xhu-pt ovning match
+
+[Desktop Action vatten]
+Name=Logga ett glas vatten
+Exec=/usr/bin/xhu-pt vatten
