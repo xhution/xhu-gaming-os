@@ -13,7 +13,7 @@ Name=Uppdatera systemet
 Exec=/usr/bin/xhu-updater
 
 [Desktop Action spelprofiler]
-Name=Spelprofiler
+Name=xhu Tune och Spelprofiler
 Exec=/usr/bin/xhu-game-profiles
 
 [Desktop Action cs2]

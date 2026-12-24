@@ -229,6 +229,20 @@ def parse_options(opt):
     return p
 
 
+def tune_options(cur, on):
+    """Lägger till eller tar bort xhu Tune i ett spels startalternativ, och behåller spelets egna tillägg."""
+    cur = (cur or "").strip()
+    has = "xhu-tune" in cur.split()
+    if on and not has:
+        tail = cur.split("%command%", 1)[1].strip() if "%command%" in cur else cur
+        tail = re.sub(r"\s+", " ", tail.replace(CS2_ARGS, CS2_ARGS)).strip()
+        return f"xhu-tune %command% {tail}".strip()
+    if not on and has:
+        new = re.sub(r"(^|\s)xhu-tune(\s|$)", " ", cur).strip()
+        return "" if new == "%command%" else new
+    return cur
+
+
 # ------------------------------------------------------------------ FPS-mätningar
 
 def bench_results():
@@ -279,6 +293,8 @@ def gui():
     QCheckBox {{ spacing:10px; padding:6px 0; }}
     QCheckBox::indicator {{ width:20px; height:20px; border-radius:6px; border:1px solid #444; background:#151515; }}
     QCheckBox::indicator:checked {{ background:{LIME}; border-color:{LIME}; }}
+    QTableWidget::indicator {{ width:18px; height:18px; border-radius:5px; border:1px solid #555; background:#151515; }}
+    QTableWidget::indicator:checked {{ background:{LIME}; border-color:{LIME}; }}
     QPushButton {{ background:#1c1c1c; border:1px solid #333; border-radius:10px; padding:9px 16px; }}
     QPushButton:hover {{ border-color:{LIME}; }}
     QPushButton#primary {{ background:{LIME}; color:#0a0a0a; border:none; font-weight:700; }}
@@ -308,14 +324,134 @@ def gui():
             if not pm.isNull():
                 logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             head.addWidget(logo)
-            head.addWidget(lbl("XHU SPELPROFILER", "font-size:16px; font-weight:800; letter-spacing:1px;"))
+            ht = lbl("XHU SPELPROFILER · TUNE", "font-size:16px; font-weight:800; letter-spacing:1px;")
+            ht.setWordWrap(False)
+            head.addWidget(ht)
             head.addStretch(1)
             v.addLayout(head)
             tabs = QTabWidget()
             v.addWidget(tabs, 1)
-            tabs.addTab(self.profile_tab(), "Profiler")
+            prof = self.profile_tab()
+            tabs.addTab(self.tune_tab(), "xhu Tune")
+            tabs.addTab(prof, "Profiler")
             tabs.addTab(self.bench_tab(), "FPS-mätningar")
-            tabs.currentChanged.connect(lambda i: i == 1 and self.load_bench())
+            tabs.currentChanged.connect(lambda i: (i == 2 and self.load_bench(), i == 0 and self.load_tune()))
+            if "--profiler" in sys.argv:
+                tabs.setCurrentIndex(1)
+
+        # --- xhu Tune
+        def tune_tab(self):
+            w = QWidget()
+            v = QVBoxLayout(w)
+            v.setContentsMargins(0, 12, 0, 0)
+            v.addWidget(lbl("<b>xhu Tune hittar de inställningar som ger bäst FPS i varje spel – medan du spelar som vanligt.</b><br>"
+                            "Bocka i spelen och tryck Spara. Varje gång du spelar (minst 2,5 min) provar Tune nästa variant och mäter "
+                            "snitt-FPS och 1 % low osynligt. När alla är mätta två gånger används den bästa automatiskt. "
+                            "Byter du Nvidia-drivrutin testar Tune om.", "color:#cfcfcf;"))
+            self.ttable = QTableWidget(0, 4)
+            self.ttable.setHorizontalHeaderLabels(["Optimera", "Spel", "Läge", "Resultat"])
+            hh = self.ttable.horizontalHeader()
+            hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            for col in (0, 2, 3):
+                hh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+            self.ttable.verticalHeader().setVisible(False)
+            self.ttable.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            self.ttable.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            v.addWidget(self.ttable, 1)
+            self.tstate = lbl("", "color:#8a8a8a;")
+            v.addWidget(self.tstate)
+            row = QHBoxLayout()
+            again = QPushButton("Testa om valt spel")
+            again.clicked.connect(self.tune_reset)
+            allb = QPushButton("Markera alla")
+            allb.clicked.connect(lambda: [self.ttable.item(i, 0).setCheckState(Qt.CheckState.Checked) for i in range(self.ttable.rowCount())])
+            save = QPushButton("Spara i Steam")
+            save.setObjectName("primary")
+            save.clicked.connect(self.tune_save)
+            row.addWidget(again)
+            row.addWidget(allb)
+            row.addStretch(1)
+            row.addWidget(save)
+            v.addLayout(row)
+            self.load_tune()
+            return w
+
+        def tune_info(self):
+            out = {}
+            try:
+                res = subprocess.run(["/usr/bin/xhu-tune", "status", "--json"], capture_output=True, text=True, timeout=10).stdout
+                for g in json.loads(res or "[]"):
+                    out[g["appid"]] = g
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            return out
+
+        def load_tune(self):
+            info = self.tune_info()
+            self.ttable.setRowCount(len(self.games))
+            names = {"standard": "Standard", "ntsync": "NTSync", "wayland": "Wayland-läge", "prestanda": "Prestandaläge", "allt": "NTSync + prestandaläge"}
+            for i, (appid, name) in enumerate(self.games.items()):
+                cur = read_launch(self.cfgs[0], appid) if self.cfgs else ""
+                on = "xhu-tune" in cur
+                c = QTableWidgetItem()
+                c.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                c.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+                c.setData(Qt.ItemDataRole.UserRole, appid)
+                self.ttable.setItem(i, 0, c)
+                self.ttable.setItem(i, 1, QTableWidgetItem(name))
+                g = info.get(appid)
+                if not on and not g:
+                    mode, res = "Av", ""
+                elif g and g.get("result"):
+                    r = g["result"]
+                    mode = "Klar"
+                    res = (f"{names.get(r['best'], r['best'])}: {r['gain']:+.0f} % · {r['avg']} FPS snitt, {r['low']} 1 % low"
+                           if r["best"] != "standard" else f"Standard är bäst · {r['avg']} FPS snitt, {r['low']} 1 % low")
+                elif g:
+                    mode = f"Testar {g['progress'][0]}/{g['progress'][1]}"
+                    res = " · ".join(f"{v['name']} {v['avg']}" for v in g["variants"].values()) or "Spela för att mäta"
+                else:
+                    mode, res = "Väntar", "Spela minst 2,5 min för första mätningen"
+                it = QTableWidgetItem(mode)
+                if mode == "Klar":
+                    it.setForeground(Qt.GlobalColor.green)
+                self.ttable.setItem(i, 2, it)
+                self.ttable.setItem(i, 3, QTableWidgetItem(res))
+
+        def tune_save(self):
+            if not self.cfgs:
+                QMessageBox.warning(self, "xhu Tune", "Hittade ingen Steam-användare. Logga in i Steam en gång först.")
+                return
+            if steam_running():
+                if QMessageBox.question(self, "Stäng Steam?", "Steam måste vara stängt när startalternativen sparas. Stänga Steam nu?") \
+                        != QMessageBox.StandardButton.Yes:
+                    return
+                self.tstate.setText("Stänger Steam …")
+                QApplication.processEvents()
+                if not stop_steam():
+                    self.tstate.setText("Steam stängdes inte – försök igen.")
+                    return
+            n = 0
+            for i in range(self.ttable.rowCount()):
+                c = self.ttable.item(i, 0)
+                appid = c.data(Qt.ItemDataRole.UserRole)
+                want = c.checkState() == Qt.CheckState.Checked
+                for cfg in self.cfgs:
+                    cur = read_launch(cfg, appid)
+                    new = tune_options(cur, want)
+                    if new != cur:
+                        write_launch(cfg, appid, new)
+                        n += 1
+            self.tstate.setText(f"Sparat ({n} ändringar). Starta Steam och spela som vanligt – Tune mäter i bakgrunden.")
+            self.load_tune()
+
+        def tune_reset(self):
+            r = self.ttable.currentRow()
+            if r < 0:
+                return
+            appid = self.ttable.item(r, 0).data(Qt.ItemDataRole.UserRole)
+            subprocess.run(["/usr/bin/xhu-tune", "reset", appid], capture_output=True)
+            self.load_tune()
 
         # --- profiler
         def profile_tab(self):

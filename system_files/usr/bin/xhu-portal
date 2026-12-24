@@ -72,7 +72,7 @@ XHU_WELCOME = [
     ("xhu gaming OS på GitHub", "Nyheter, instruktioner och felrapporter.", f"xdg-open {REPO}"),
     ("Uppdatera med xhu Updater", "Uppdatera systemet, program och behållare i ett svep.", "/usr/bin/xhu-updater"),
     ("xhu Gaming Mode", "Steam i konsolläge – spela med handkontrollen från soffan.", "/usr/bin/xhu-gaming-mode"),
-    ("xhu Spelprofiler", "Rätt inställningar per spel med ett klick, och FPS-mätning före och efter.", "/usr/bin/xhu-game-profiles"),
+    ("xhu Tune och Spelprofiler", "Hittar automatiskt de inställningar som ger bäst FPS i varje spel – medan du spelar.", "/usr/bin/xhu-game-profiles"),
     ("CS2-server", "Starta en egen CS2-server för dig och polarna.", "/usr/bin/xhu-cs2-server"),
     ("xhu Coach", "Analys av CS2- och Dota 2-matcher, utveckling över tid och en träningsplan.", "/usr/bin/xhu-coach"),
     ("xhu Media", "Klipp, montage, inspelning och streaming – allt på ett ställe.", "/usr/bin/xhu-klipp"),

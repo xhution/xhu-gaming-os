@@ -216,3 +216,16 @@ Tryck **Meta+Alt+O** mitt i spelet, så visas allt från xhu gaming OS ovanpå s
 - **Fråga xhu AI:** en kort spelfråga besvaras direkt, när lokal AI är igång.
 
 Overlayn startar först när du trycker på snabbtangenten och gör ingenting medan den är dold. Spela i *borderless* eller fönsterläge om overlayn inte syns ovanpå ett spel i exklusivt helskärmsläge.
+
+## xhu Tune: automatiskt bästa FPS
+Under **Portal → xhu Tune och Spelprofiler** bockar du i dina spel och trycker **Spara i Steam**. Sedan spelar du som vanligt.
+- Varje gång du spelar minst 2,5 minuter provar xhu Tune nästa variant och mäter snitt-FPS och 1 % low med MangoHud, utan att något syns på skärmen.
+  - **Standard:** NVAPI och stor shader-cache.
+  - **NTSync:** snabbare trådhantering i Windows-spel.
+  - **Wayland-läge:** för Windows-spel.
+  - **Prestandaläge:** processorn på max medan du spelar.
+  - **NTSync och prestandaläge** tillsammans.
+- När alla varianter är mätta två gånger väljs den som ger jämnast bild, med 60 % vikt på 1 % low. Du får en notis med resultatet, och sedan används den varianten varje gång.
+- En variant som får spelet att krascha hoppas över automatiskt.
+- Byter du Nvidia-drivrutin testar Tune om, eftersom det kan ändra vad som är bäst.
+- I terminalen visar `xhu-tune status` läget för alla spel.

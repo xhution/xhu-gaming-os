@@ -351,7 +351,7 @@ def gui():
             self.b_ai = QPushButton()
             self.b_ai.clicked.connect(lambda: (sh([f"{BIN}/xhu-ai"]), QTimer.singleShot(2500, lambda: self.refresh(True))))
             r.addWidget(self.b_ai)
-            prof = QPushButton("Spelprofiler")
+            prof = QPushButton("xhu Tune")
             prof.clicked.connect(lambda: (self.hide_overlay(), sh([f"{BIN}/xhu-game-profiles"])))
             r.addWidget(prof)
             v.addLayout(r)

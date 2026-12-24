@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""xhu Tune – hittar de inställningar som ger bäst FPS i varje spel, medan du spelar som vanligt.
+
+Steam startar spelet via xhu Tune (startalternativ: xhu-tune %command%). Varje gång du spelar
+provar Tune nästa variant och mäter snitt-FPS och 1 % low med MangoHud (osynligt). När alla
+varianter är mätta minst två gånger väljs den bästa – och sedan används den varje gång.
+Byter du Nvidia-drivrutin börjar Tune om automatiskt, eftersom det kan ändra vad som är bäst.
+
+  xhu-tune %command%        (i Steam) startar spelet med rätt variant
+  xhu-tune status [--json]  visar läget för alla spel
+  xhu-tune reset APPID      börjar om för ett spel
+"""
+import csv
+import glob
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+DIR = os.path.join(HOME, ".local/share/xhu/tune")
+MIN_SECS = int(os.environ.get("XHU_TUNE_MIN_SECS", 150))   # en mätning räknas om du spelat minst så här länge
+SKIP_SECS = int(os.environ.get("XHU_TUNE_SKIP_SECS", 45))  # första sekunderna (laddning, menyer) räknas inte
+FAIL_SECS = int(os.environ.get("XHU_TUNE_FAIL_SECS", 25))  # stängs spelet snabbare än så räknas det som en krasch
+SAMPLES = 2               # mätningar per variant innan Tune bestämmer sig
+MIN_GAIN = 3.0            # en variant måste vara minst så här många % bättre än Standard
+
+# Varianterna. "proton" = gäller bara Windows-spel via Proton.
+VARIANTS = [
+    {"id": "standard", "name": "Standard", "desc": "Nvidia NVAPI (DLSS/Reflex) och stor shader-cache mot hack.",
+     "env": {}},
+    {"id": "ntsync", "name": "NTSync", "proton": True, "desc": "Snabbare trådhantering i Windows-spel – hjälper ofta när processorn är flaskhalsen.",
+     "env": {"PROTON_USE_NTSYNC": "1"}},
+    {"id": "wayland", "name": "Wayland-läge", "proton": True, "desc": "Windows-spelet ritar direkt till Wayland – lägre fördröjning och ibland jämnare bild.",
+     "env": {"PROTON_ENABLE_WAYLAND": "1"}},
+    {"id": "prestanda", "name": "Prestandaläge", "desc": "Processorn står i högsta prestanda medan du spelar (återställs efteråt).",
+     "env": {}, "power": True},
+    {"id": "allt", "name": "NTSync + prestandaläge", "proton": True, "desc": "Båda tillsammans.",
+     "env": {"PROTON_USE_NTSYNC": "1"}, "power": True},
+]
+BASE_ENV = {"PROTON_ENABLE_NVAPI": "1", "DXVK_ENABLE_NVAPI": "1",
+            "__GL_SHADER_DISK_CACHE_SIZE": "12000000000", "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP": "1"}
+
+
+def driver():
+    try:
+        return open("/sys/module/nvidia/version").read().strip()
+    except OSError:
+        return ""
+
+
+def state_path(appid):
+    return os.path.join(DIR, f"{appid}.json")
+
+
+def load(appid):
+    try:
+        st = json.load(open(state_path(appid), encoding="utf-8"))
+    except (OSError, ValueError):
+        st = {}
+    st.setdefault("appid", appid)
+    st.setdefault("samples", {})
+    st.setdefault("broken", [])
+    if st.get("driver") and driver() and st["driver"] != driver():        # ny drivrutin → börja om
+        st = {"appid": appid, "samples": {}, "broken": [], "name": st.get("name"), "restarted": "drivrutin"}
+    st["driver"] = driver()
+    return st
+
+
+def save(st):
+    os.makedirs(DIR, exist_ok=True)
+    tmp = state_path(st["appid"]) + ".tmp"
+    json.dump(st, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    os.replace(tmp, state_path(st["appid"]))
+
+
+def variants_for(st):
+    proton = st.get("proton", True)
+    return [v for v in VARIANTS if (proton or not v.get("proton")) and v["id"] not in st["broken"]]
+
+
+def score(s):
+    """Jämnhet väger tyngst: 60 % 1 % low, 40 % snitt."""
+    return 0.4 * s["avg"] + 0.6 * s["low"]
+
+
+def summary(st):
+    out = {}
+    for v in variants_for(st):
+        ss = st["samples"].get(v["id"], [])
+        if ss:
+            out[v["id"]] = {"name": v["name"], "n": len(ss), "avg": round(statistics.median(x["avg"] for x in ss)),
+                            "low": round(statistics.median(x["low"] for x in ss))}
+            out[v["id"]]["score"] = score(out[v["id"]])
+    return out
+
+
+def decide(st):
+    summ = summary(st)
+    vs = variants_for(st)
+    if any(len(st["samples"].get(v["id"], [])) < SAMPLES for v in vs):
+        return None
+    base = summ.get("standard")
+    best = max(summ.values(), key=lambda x: x["score"]) if summ else None
+    if not base or not best:
+        return None
+    bid = next(k for k, v in summ.items() if v is best)
+    gain = (best["score"] - base["score"]) / base["score"] * 100 if base["score"] else 0
+    if gain < MIN_GAIN:
+        bid, gain = "standard", 0.0
+    return {"best": bid, "gain": round(gain, 1), "low_gain": round((summ[bid]["low"] - base["low"]) / base["low"] * 100, 1) if base["low"] else 0,
+            "avg": summ[bid]["avg"], "low": summ[bid]["low"]}
+
+
+def pick(st):
+    if st.get("result"):
+        return next((v for v in VARIANTS if v["id"] == st["result"]["best"]), VARIANTS[0]), False
+    vs = variants_for(st)
+    return min(vs, key=lambda v: (len(st["samples"].get(v["id"], [])), vs.index(v))), True
+
+
+def parse_csv(folder, since):
+    files = [f for f in glob.glob(os.path.join(folder, "*.csv")) if os.path.getmtime(f) >= since - 5]
+    if not files:
+        return None
+    f = max(files, key=os.path.getsize)
+    try:
+        rows = list(csv.reader(open(f, encoding="utf-8", errors="ignore")))
+    except OSError:
+        return None
+    idx = next((i for i, r in enumerate(rows) if r and r[0].strip().lower() == "fps"), None)
+    if idx is None:
+        return None
+    head = [h.strip().lower() for h in rows[idx]]
+    ti = next((i for i, h in enumerate(head) if h in ("elapsed", "time")), None)
+    fps, t0 = [], None
+    for r in rows[idx + 1:]:
+        try:
+            v = float(r[0])
+            t = float(r[ti]) / 1e9 if ti is not None else None   # MangoHud: nanosekunder
+        except (ValueError, IndexError):
+            continue
+        if t is not None:
+            t0 = t if t0 is None else t0
+            if t - t0 < SKIP_SECS:
+                continue
+        if 1 < v < 2000:
+            fps.append(v)
+    for g in glob.glob(os.path.join(folder, "*")):
+        try:
+            os.remove(g)
+        except OSError:
+            pass
+    if len(fps) < 60:
+        return None
+    s = sorted(fps)
+    med = statistics.median(s)
+    s = [x for x in s if x < med * 3]        # bort med orimliga toppar (menyer, laddskärmar)
+    low = statistics.mean(s[: max(1, len(s) // 100)])
+    return {"avg": round(statistics.mean(s), 1), "low": round(low, 1), "frames": len(s)}
+
+
+def power(set_to=None):
+    if not shutil.which("powerprofilesctl"):
+        return None
+    try:
+        if set_to is None:
+            return subprocess.run(["powerprofilesctl", "get"], capture_output=True, text=True, timeout=5).stdout.strip()
+        subprocess.run(["powerprofilesctl", "set", set_to], capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return set_to
+
+
+def notify(title, body):
+    try:
+        subprocess.Popen(["notify-send", "-a", "xhu Tune", "-i", "xhu-game-profiles", title, body],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def run_game(cmd):
+    appid = os.environ.get("SteamAppId") or os.environ.get("SteamGameId") or "okänt"
+    st = load(appid)
+    st["proton"] = any("proton" in c.lower() for c in cmd)
+    st.setdefault("name", os.environ.get("SteamAppName") or appid)
+    variant, testing = pick(st)
+    env = dict(os.environ)
+    env.update(BASE_ENV)
+    env.update(variant["env"])
+    folder = os.path.join(DIR, "logg", appid)
+    want_hud = "MANGOHUD" in os.environ or "mangohud" in cmd
+    if testing and shutil.which("mangohud"):
+        os.makedirs(folder, exist_ok=True)
+        cfg = ["autostart_log=1", "log_interval=100", f"output_folder={folder}"]
+        if not want_hud:
+            cfg.append("no_display")
+        env["MANGOHUD_CONFIG"] = ",".join(filter(None, [os.environ.get("MANGOHUD_CONFIG", ""), *cfg]))
+        if cmd[0] != "mangohud":
+            cmd = ["mangohud"] + cmd
+    old_power = None
+    if variant.get("power"):
+        old_power = power()
+        if old_power and old_power != "performance":
+            power("performance")
+    start = time.time()
+    st["last"] = {"variant": variant["id"], "at": time.strftime("%Y-%m-%d %H:%M"), "testing": testing}
+    save(st)
+    try:
+        code = subprocess.call(cmd, env=env)
+    except OSError:
+        code = 127
+    played = time.time() - start
+    if old_power and old_power != "performance":
+        power(old_power)
+    if not testing:
+        return code
+    st = load(appid)
+    if played < FAIL_SECS and variant.get("proton"):
+        # spelet stängdes direkt med en Proton-variant – troligen fungerar den inte i det här spelet
+        st.setdefault("fails", {}).setdefault(variant["id"], 0)
+        st["fails"][variant["id"]] += 1
+        if st["fails"][variant["id"]] >= 3:
+            st["broken"].append(variant["id"])
+            notify("xhu Tune", f"{variant['name']} fungerar inte i {st.get('name')} – hoppar över den.")
+    res = parse_csv(folder, start) if played >= MIN_SECS else None
+    if res:
+        res.update({"secs": int(played), "at": time.strftime("%Y-%m-%d %H:%M")})
+        st["samples"].setdefault(variant["id"], []).append(res)
+        dec = decide(st)
+        vs = variants_for(st)
+        done = sum(min(SAMPLES, len(st["samples"].get(v["id"], []))) for v in vs)
+        if dec:
+            st["result"] = dec
+            v = next(x for x in VARIANTS if x["id"] == dec["best"])
+            if dec["best"] == "standard":
+                notify(f"xhu Tune klar: {st.get('name')}", "Standard är redan bäst för det här spelet – inget att ändra.")
+            else:
+                notify(f"xhu Tune klar: {st.get('name')}",
+                       f"Bäst: {v['name']} – {dec['gain']:+.0f} % jämnare/snabbare (1 % low {dec['low_gain']:+.0f} %). Används från och med nu.")
+        else:
+            notify("xhu Tune", f"Mätning {done}/{len(vs) * SAMPLES} klar för {st.get('name')} ({variant['name']}: snitt {res['avg']:.0f} FPS, 1 % low {res['low']:.0f}).")
+    save(st)
+    return code
+
+
+def status(as_json=False):
+    out = []
+    for f in sorted(glob.glob(os.path.join(DIR, "*.json"))):
+        try:
+            st = json.load(open(f, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        vs = variants_for(st)
+        done = sum(min(SAMPLES, len(st["samples"].get(v["id"], []))) for v in vs)
+        out.append({"appid": st["appid"], "name": st.get("name"), "result": st.get("result"), "progress": [done, len(vs) * SAMPLES],
+                    "variants": summary(st), "broken": st.get("broken", []), "restarted": st.get("restarted")})
+    if as_json:
+        print(json.dumps(out, ensure_ascii=False, indent=1))
+        return
+    for g in out:
+        r = g["result"]
+        line = (f"klar – bäst: {next(v['name'] for v in VARIANTS if v['id'] == r['best'])} ({r['gain']:+.1f} %)" if r
+                else f"testar {g['progress'][0]}/{g['progress'][1]}")
+        print(f"{g['name']} ({g['appid']}): {line}")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        print(__doc__)
+        return 0
+    if a[0] == "status":
+        status("--json" in a)
+        return 0
+    if a[0] == "reset" and len(a) > 1:
+        st = load(a[1])
+        st.update({"samples": {}, "broken": [], "fails": {}})
+        st.pop("result", None)
+        save(st)
+        print("Börjar om.")
+        return 0
+    return run_game(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
