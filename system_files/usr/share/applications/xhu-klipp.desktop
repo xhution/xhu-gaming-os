@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Klipp
+Comment=Alla dina autoklipp: favoriter, egna montage, stående versioner och YouTube
+Exec=/usr/bin/xhu-klipp
+Icon=xhu-clip
+Categories=AudioVideo;Video;Game;
+Keywords=klipp;clips;montage;highlights;tiktok;shorts;youtube;

@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""xhu Klipp – alla dina autoklipp på ett ställe.
+
+Bläddra bland klippen från alla spelsessioner, stjärnmärk favoriter, gör ett eget montage
+av valda klipp (även från olika sessioner), gör stående versioner för TikTok/Shorts och
+ladda upp till YouTube.
+
+  xhu-klipp            öppnar biblioteket
+  xhu-klipp --list     skriver ut alla klipp (för test och skript)
+"""
+import glob
+import hashlib
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+CONF = os.path.join(HOME, ".config/xhu/capture.conf")
+STATE = os.path.join(HOME, ".local/share/xhu/klipp.json")
+THUMBS = os.path.join(HOME, ".cache/xhu/klipp-thumbs")
+LIME = "#BFFF00"
+LOGO = os.environ.get("XHU_LOGO", "/usr/share/pixmaps/xhu-gaming-os.png")
+SESSION = "/usr/bin/xhu-clip-session"
+
+
+def record_dir():
+    try:
+        for line in open(CONF, encoding="utf-8"):
+            if line.startswith("XHU_RECORD_DIR="):
+                v = shlex.split(line.split("=", 1)[1])
+                if v:
+                    return os.path.expanduser(v[0])
+    except (OSError, ValueError):
+        pass
+    return os.path.join(HOME, "Videos/xhu")
+
+
+def load_state():
+    try:
+        return json.load(open(STATE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"stars": []}
+
+
+def save_state(st):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    json.dump(st, open(STATE, "w", encoding="utf-8"), ensure_ascii=False)
+
+
+def duration(path):
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+        return float(out)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
+def scan():
+    """Alla sessioner med klipp: [{dir, title, game, date, clips:[{path,label,score,dur,vertical}]}]."""
+    root = record_dir()
+    sessions = []
+    for d in sorted(glob.glob(os.path.join(root, "**", "Klipp", "*"), recursive=True), key=os.path.getmtime, reverse=True):
+        if not os.path.isdir(d):
+            continue
+        meta = {}
+        try:
+            meta = json.load(open(os.path.join(d, ".klipp.json"), encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        clips = []
+        for f in sorted(glob.glob(os.path.join(d, "*.mp4"))):
+            name = os.path.basename(f)
+            m = (meta.get("clips") or {}).get(name, {})
+            label = m.get("label") or ("Montage" if name.startswith("Montage") else name.split("_", 1)[-1].rsplit(".", 1)[0].replace("_", " "))
+            clips.append({"path": f, "name": name, "label": label, "score": m.get("score", 0), "montage": name.startswith("Montage")})
+        for f in sorted(glob.glob(os.path.join(d, "Stående*", "*.mp4"))):
+            clips.append({"path": f, "name": os.path.basename(f), "label": "Stående " + os.path.basename(f).split("_", 1)[-1].rsplit("_9x16", 1)[0].replace("_", " "),
+                          "score": 0, "vertical": True, "montage": os.path.basename(f).startswith("Montage")})
+        if not clips:
+            continue
+        base = os.path.basename(d)
+        game = meta.get("game") or base.rsplit("_", 2)[0].replace("_", " ")
+        sessions.append({"dir": d, "title": game, "game": game, "date": meta.get("date") or time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(d))),
+                         "clips": clips})
+    # egna montage
+    own = os.path.join(root, "Egna montage")
+    mine = [{"path": f, "name": os.path.basename(f), "label": os.path.basename(f).rsplit(".", 1)[0], "score": 0, "montage": True}
+            for f in sorted(glob.glob(os.path.join(own, "*.mp4")), key=os.path.getmtime, reverse=True)]
+    if mine:
+        sessions.insert(0, {"dir": own, "title": "Egna montage", "game": "", "date": "", "clips": mine})
+    return sessions
+
+
+def thumb(path):
+    os.makedirs(THUMBS, exist_ok=True)
+    key = hashlib.sha1(f"{path}:{os.path.getmtime(path)}".encode()).hexdigest()[:16]
+    out = os.path.join(THUMBS, key + ".jpg")
+    if not os.path.exists(out):
+        at = max(0.5, min(duration(path) * 0.55, 30))
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{at:.1f}", "-i", path, "-frames:v", "1",
+                        "-vf", "scale=320:-2", "-q:v", "4", out], capture_output=True, timeout=30)
+    return out if os.path.exists(out) else None
+
+
+def gui():
+    from PyQt6.QtCore import QSize, Qt, QThread, QTimer, pyqtSignal
+    from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+    from PyQt6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
+                                 QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+
+    class ThumbLoader(QThread):
+        ready = pyqtSignal(str, str)
+
+        def __init__(self, paths):
+            super().__init__()
+            self.paths = paths
+
+        def run(self):
+            for p in self.paths:
+                t = thumb(p)
+                if t:
+                    self.ready.emit(p, t)
+
+    class Card(QFrame):
+        def __init__(self, clip, starred, on_star, on_select):
+            super().__init__()
+            self.clip = clip
+            self.setObjectName("card")
+            self.setFixedWidth(250)
+            v = QVBoxLayout(self)
+            v.setContentsMargins(8, 8, 8, 10)
+            self.img = QLabel()
+            self.img.setFixedSize(234, 132 if not clip.get("vertical") else 132)
+            self.img.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.img.setStyleSheet("background:#0d0d0d; border-radius:8px; color:#555;")
+            self.img.setText("…")
+            self.img.mousePressEvent = lambda e: subprocess.Popen(["xdg-open", clip["path"]], start_new_session=True)
+            self.img.setCursor(Qt.CursorShape.PointingHandCursor)
+            v.addWidget(self.img)
+            row = QHBoxLayout()
+            self.sel = QCheckBox()
+            self.sel.toggled.connect(lambda on: on_select(clip, on))
+            row.addWidget(self.sel)
+            t = QLabel(f"<b>{clip['label']}</b>")
+            t.setTextFormat(Qt.TextFormat.RichText)
+            row.addWidget(t, 1)
+            self.star = QPushButton("★" if starred else "☆")
+            self.star.setObjectName("star")
+            self.star.setFixedWidth(36)
+            self.star.clicked.connect(lambda: self.star.setText("★" if on_star(clip) else "☆"))
+            row.addWidget(self.star)
+            v.addLayout(row)
+            kind = "Montage" if clip.get("montage") else ("Stående 9:16" if clip.get("vertical") else "Klipp")
+            self.meta = QLabel(f"<span style='color:#8a8a8a'>{kind}</span>")
+            self.meta.setTextFormat(Qt.TextFormat.RichText)
+            v.addWidget(self.meta)
+
+        def set_thumb(self, path):
+            pm = QPixmap(path)
+            if not pm.isNull():
+                self.img.setPixmap(pm.scaled(234, 132, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+
+    class Lib(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("xhu Klipp")
+            self.resize(1240, 780)
+            self.setStyleSheet(f"""
+            QWidget {{ background:#0b0b0b; color:#ececec; font-family: Inter, 'Noto Sans', sans-serif; font-size: 13px; }}
+            QLabel {{ background: transparent; }}
+            QFrame#card {{ background:#141414; border:1px solid #262626; border-radius:12px; }}
+            QListWidget {{ background:#111; border:1px solid #222; border-radius:12px; padding:6px; outline:0; }}
+            QListWidget::item {{ padding:10px; border-radius:8px; color:#cfcfcf; }}
+            QListWidget::item:selected {{ background:#1b2400; color:{LIME}; }}
+            QPushButton {{ background:#1c1c1c; border:1px solid #333; border-radius:10px; padding:8px 14px; }}
+            QPushButton:hover {{ border-color:{LIME}; }}
+            QPushButton:disabled {{ color:#555; border-color:#222; }}
+            QPushButton#primary {{ background:{LIME}; color:#0a0a0a; border:none; font-weight:800; }}
+            QPushButton#primary:disabled {{ background:#2a2a2a; color:#666; }}
+            QPushButton#star {{ background:transparent; border:none; color:{LIME}; font-size:18px; padding:0; }}
+            QScrollArea {{ border:none; }}""")
+            self.st = load_state()
+            self.selected = []
+            outer = QHBoxLayout(self)
+            outer.setContentsMargins(20, 18, 20, 18)
+            left = QVBoxLayout()
+            head = QHBoxLayout()
+            logo = QLabel()
+            pm = QPixmap(LOGO)
+            if not pm.isNull():
+                logo.setPixmap(pm.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            head.addWidget(logo)
+            t = QLabel("XHU KLIPP")
+            t.setStyleSheet("font-size:16px; font-weight:900; letter-spacing:1px;")
+            head.addWidget(t)
+            head.addStretch(1)
+            left.addLayout(head)
+            self.list = QListWidget()
+            self.list.setFixedWidth(270)
+            self.list.currentRowChanged.connect(self.show_session)
+            left.addWidget(self.list, 1)
+            refresh = QPushButton("Uppdatera")
+            refresh.clicked.connect(self.reload)
+            left.addWidget(refresh)
+            outer.addLayout(left)
+
+            right = QVBoxLayout()
+            bar = QHBoxLayout()
+            self.title = QLabel()
+            self.title.setTextFormat(Qt.TextFormat.RichText)
+            bar.addWidget(self.title)
+            bar.addStretch(1)
+            self.count = QLabel()
+            self.count.setStyleSheet("color:#8a8a8a;")
+            bar.addWidget(self.count)
+            self.b_montage = QPushButton("Gör montage av valda")
+            self.b_montage.setObjectName("primary")
+            self.b_montage.clicked.connect(self.montage)
+            self.b_vertical = QPushButton("Stående version")
+            self.b_vertical.clicked.connect(self.vertical)
+            self.b_yt = QPushButton("Ladda upp till YouTube")
+            self.b_yt.clicked.connect(self.youtube)
+            self.b_folder = QPushButton("Öppna mappen")
+            self.b_folder.clicked.connect(lambda: self.cur and subprocess.Popen(["xdg-open", self.cur["dir"]], start_new_session=True))
+            self.b_trash = QPushButton("Släng valda")
+            self.b_trash.clicked.connect(self.trash)
+            for b in (self.b_montage, self.b_vertical, self.b_yt, self.b_folder, self.b_trash):
+                bar.addWidget(b)
+            right.addLayout(bar)
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            self.gridw = QWidget()
+            self.grid = QGridLayout(self.gridw)
+            self.grid.setSpacing(12)
+            self.grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+            area.setWidget(self.gridw)
+            right.addWidget(area, 1)
+            self.hint = QLabel("Klicka på en bild för att spela klippet. Bocka i klipp – även från olika sessioner – och tryck <b>Gör montage av valda</b>.")
+            self.hint.setTextFormat(Qt.TextFormat.RichText)
+            self.hint.setStyleSheet("color:#777; font-size:12px;")
+            right.addWidget(self.hint)
+            outer.addLayout(right, 1)
+            self.cur = None
+            self.cards = {}
+            self.loaders = []
+            self.reload()
+
+        def reload(self):
+            self.sessions = scan()
+            stars = [c for s in self.sessions for c in s["clips"] if c["path"] in self.st["stars"]]
+            self.views = ([{"dir": "", "title": "★ Favoriter", "game": "", "date": "", "clips": stars}] if stars else []) + self.sessions
+            self.list.clear()
+            for s in self.views:
+                n = len([c for c in s["clips"] if not c.get("vertical")])
+                it = QListWidgetItem(f"{s['title']}\n{s['date']} · {n} klipp" if s["date"] else f"{s['title']}\n{n} st")
+                self.list.addItem(it)
+            if self.views:
+                self.list.setCurrentRow(0)
+            else:
+                self.title.setText("<span style='font-size:22px;font-weight:800'>Inga klipp än</span>")
+                self.count.setText("")
+            self.update_buttons()
+
+        def show_session(self, row):
+            if row < 0 or row >= len(self.views):
+                return
+            self.cur = self.views[row]
+            while self.grid.count():
+                w = self.grid.takeAt(0).widget()
+                if w:
+                    w.setParent(None)
+                    w.deleteLater()
+            self.cards = {}
+            self.title.setText(f"<span style='font-size:20px;font-weight:800'>{self.cur['title']}</span> &nbsp;<span style='color:#8a8a8a'>{self.cur['date']}</span>")
+            cols = max(1, (self.width() - 340) // 262)
+            for i, c in enumerate(self.cur["clips"]):
+                card = Card(c, c["path"] in self.st["stars"], self.toggle_star, self.toggle_select)
+                if c["path"] in [x["path"] for x in self.selected]:
+                    card.sel.setChecked(True)
+                self.cards[c["path"]] = card
+                self.grid.addWidget(card, i // cols, i % cols)
+            ld = ThumbLoader([c["path"] for c in self.cur["clips"]])
+            ld.ready.connect(lambda p, t: p in self.cards and self.cards[p].set_thumb(t))
+            ld.start()
+            self.loaders.append(ld)
+            self.update_buttons()
+
+        def toggle_star(self, clip):
+            s = self.st["stars"]
+            on = clip["path"] not in s
+            if on:
+                s.append(clip["path"])
+            else:
+                s.remove(clip["path"])
+            save_state(self.st)
+            return on
+
+        def toggle_select(self, clip, on):
+            paths = [x["path"] for x in self.selected]
+            if on and clip["path"] not in paths:
+                self.selected.append(clip)
+            elif not on:
+                self.selected = [x for x in self.selected if x["path"] != clip["path"]]
+            self.update_buttons()
+
+        def update_buttons(self):
+            n = len(self.selected)
+            self.count.setText(f"{n} valda" if n else "")
+            self.b_montage.setEnabled(n >= 2)
+            self.b_vertical.setEnabled(n >= 1)
+            self.b_yt.setEnabled(n == 1)
+            self.b_trash.setEnabled(n >= 1)
+
+        def run_bg(self, cmd, done_msg):
+            subprocess.Popen(cmd, start_new_session=True)
+            QMessageBox.information(self, "xhu Klipp", done_msg)
+
+        def montage(self):
+            name, ok = QInputDialog.getText(self, "Eget montage", "Namn på montaget:", text=f"Montage {time.strftime('%Y-%m-%d')}")
+            if not ok or not name.strip():
+                return
+            safe = "".join(ch for ch in name if ch.isalnum() or ch in " _-åäöÅÄÖ").strip() or "Montage"
+            out = os.path.join(record_dir(), "Egna montage", safe + ".mp4")
+            self.run_bg([SESSION, "montage", out] + [c["path"] for c in self.selected],
+                        f"Montaget görs i bakgrunden med {len(self.selected)} klipp i den ordning du valde dem. "
+                        "Du får en notis när det är klart, och det hamnar under 'Egna montage'.")
+
+        def vertical(self):
+            for c in self.selected:
+                out = os.path.splitext(c["path"])[0] + "_9x16.mp4"
+                subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", c["path"], "-filter_complex",
+                                  "[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[bg];"
+                                  "[b]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2", "-c:a", "copy", out], start_new_session=True)
+            QMessageBox.information(self, "xhu Klipp", f"Stående versioner görs nu ({len(self.selected)} st). De hamnar bredvid originalet, med _9x16 i namnet.")
+
+        def youtube(self):
+            c = self.selected[0]
+            title, ok = QInputDialog.getText(self, "YouTube", "Titel:", text=f"{self.cur['title']} – {c['label']}")
+            if ok and title.strip():
+                self.run_bg(["/usr/bin/xhu-youtube", "upload", c["path"], title.strip()],
+                            "Uppladdningen startade. Om du inte har loggat in på YouTube än: öppna Inspelning & streaming → YouTube.")
+
+        def trash(self):
+            n = len(self.selected)
+            if QMessageBox.question(self, "Släng klipp", f"Flytta {n} klipp till papperskorgen?") != QMessageBox.StandardButton.Yes:
+                return
+            for c in self.selected:
+                subprocess.run(["gio", "trash", c["path"]], capture_output=True)
+            self.selected = []
+            self.reload()
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setDesktopFileName("xhu-klipp")
+    w = Lib()
+    w.show()
+    return app, w
+
+
+def main():
+    if "--list" in sys.argv:
+        for s in scan():
+            print(f"{s['title']} · {s['date']} · {s['dir']}")
+            for c in s["clips"]:
+                print(f"   {c['label']:<22} {c['name']}")
+        return 0
+    app, w = gui()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

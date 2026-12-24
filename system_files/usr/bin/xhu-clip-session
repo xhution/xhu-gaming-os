@@ -373,11 +373,14 @@ def make_windows(events, before, after, length):
         a, b = max(0.0, ev["off"] - before), min(length, ev["off"] + after)
         if wins and a <= wins[-1]["end"] and b - wins[-1]["start"] <= 60:
             w = wins[-1]
+            if s > w.get("peak_s", 0):
+                w["peak"], w["peak_s"] = ev["off"] - w["start"], s
             w["end"] = max(w["end"], b)
             w["score"] += s
             w["names"].append(name)
         else:
-            wins.append({"start": a, "end": b, "score": s, "names": [name], "moba": ev.get("game") == "dota2"})
+            wins.append({"start": a, "end": b, "score": s, "names": [name], "moba": ev.get("game") == "dota2",
+                         "peak": ev["off"] - a, "peak_s": s})
     for w in wins:
         names = w["names"]
         kills = sum(1 for n in names if n.startswith("Kill") or n in ("2K", "3K", "4K", "ACE"))
@@ -519,20 +522,37 @@ def make_outro(out, dur=2.2):
                 "-t", str(dur), *enc_args(), out])
 
 
-def make_segment(clip, label, out):
-    """Ett klipp i montaget: samma storlek och fps, text i hörnet, mjuk in- och uttoning."""
+def make_segment(clip, label, out, peak=None, slowmo=False):
+    """Ett klipp i montaget: samma storlek och fps, text, mjuk in- och uttoning.
+    Med slowmo spelas sekunden runt höjdpunkten upp i halv fart."""
     d = duration(clip)
     f = font()
-    v = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
-         f"fps={FPS},setsar=1")
+    base = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,fps={FPS},setsar=1"
+    audio = has_audio(clip)
+    slow = slowmo and peak is not None and 1.0 < peak < d - 0.8
+    if slow:
+        p0, p1 = max(0.0, peak - 0.7), min(d, peak + 0.6)
+        d_out = d + (p1 - p0)
+        v = (f"[0:v]{base},split=3[v1][v2][v3];[v1]trim=0:{p0:.2f},setpts=PTS-STARTPTS[a1];"
+             f"[v2]trim={p0:.2f}:{p1:.2f},setpts=2*(PTS-STARTPTS),fps={FPS}[a2];[v3]trim={p1:.2f},setpts=PTS-STARTPTS[a3];"
+             f"[a1][a2][a3]concat=n=3:v=1:a=0[vc];[vc]null")
+        a = (f"[0:a]aresample=48000,aformat=channel_layouts=stereo,asplit=3[s1][s2][s3];[s1]atrim=0:{p0:.2f},asetpts=PTS-STARTPTS[b1];"
+             f"[s2]atrim={p0:.2f}:{p1:.2f},asetpts=PTS-STARTPTS,atempo=0.5[b2];[s3]atrim={p1:.2f},asetpts=PTS-STARTPTS[b3];"
+             f"[b1][b2][b3]concat=n=3:v=0:a=1,afade=t=in:d=0.2,afade=t=out:st={max(0, d_out - 0.3):.2f}:d=0.3[a]")
+    else:
+        d_out = d
+        v = f"[0:v]{base}"
+        a = f"[0:a]aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.2,afade=t=out:st={max(0, d - 0.3):.2f}:d=0.3[a]"
     if has_filter("drawtext") and f and label:
         bw = 60 + len(label) * 34
         v += (f",drawbox=x={(W - bw) // 2}:y={H - 300}:w={bw}:h=82:color=0xBFFF00@0.92:t=fill:"
               f"enable='lt(t,2.5)',drawtext=fontfile='{f}':text='{esc(label)}':fontcolor=0x0b0b0b:fontsize=54:"
               f"x=(w-text_w)/2:y={H - 286}:enable='lt(t,2.5)'")
-    v += f",fade=t=in:st=0:d=0.25,fade=t=out:st={max(0, d - 0.3):.2f}:d=0.3[v]"
-    a = f"[0:a]aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.2,afade=t=out:st={max(0, d - 0.3):.2f}:d=0.3[a]"
-    if has_audio(clip):
+        if slow:
+            v += (f",drawtext=fontfile='{f}':text='SLOW-MO':fontcolor=0xBFFF00:fontsize=34:x=60:y=60:"
+                  f"enable='between(t,{p0:.2f},{p0 + 2 * (p1 - p0):.2f})'")
+    v += f",fade=t=in:st=0:d=0.25,fade=t=out:st={max(0, d_out - 0.3):.2f}:d=0.3[v]"
+    if audio:
         return run(["ffmpeg", "-hide_banner", "-y", "-i", clip, "-filter_complex", f"{v};{a}",
                     "-map", "[v]", "-map", "[a]", *enc_args(), out])
     return run(["ffmpeg", "-hide_banner", "-y", "-i", clip, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
@@ -576,19 +596,20 @@ def to_vertical(video, out):
                 "-movflags", "+faststart", out])
 
 
-def build_montage(clips, out_dir, game, c):
+def build_montage(clips, out_dir, game, c, keep_order=False):
     """clips: lista med fönster (file, label, score, start). Returnerar (montage, stående montage)."""
     tmp = os.path.join(out_dir, ".montage-tmp")
     os.makedirs(tmp, exist_ok=True)
     intro_on = c.get("XHU_CLIP_INTRO", "yes") == "yes"
     try:
-        best = sorted(sorted(clips, key=lambda w: -w["score"])[:12], key=lambda w: w["start"])
+        best = clips[:20] if keep_order else sorted(sorted(clips, key=lambda w: -w["score"])[:12], key=lambda w: w["start"])
         segs = []
         for i, w in enumerate(best, 1):
             set_status(f"Montage: klipp {i}/{len(best)} …")
             seg = os.path.join(tmp, f"seg{i:02d}.mp4")
             label = w["label"] if w["label"] not in ("Höjdpunkt", "Kill") else ""
-            if make_segment(w["file"], label, seg):
+            slow = c.get("XHU_CLIP_SLOWMO", "yes") == "yes" and w.get("peak_s", w["score"]) >= 2.6
+            if make_segment(w["file"], label, seg, w.get("peak"), slow):
                 segs.append((seg, w))
         if len(segs) < 2:
             return None, None
@@ -640,6 +661,55 @@ def build_montage(clips, out_dir, game, c):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+META = ".klipp.json"
+
+
+def write_meta(out_dir, clips, game, game_id=None):
+    """Sparar etikett, poäng och höjdpunktens tid per klipp – används av xhu Klipp och egna montage."""
+    try:
+        old = json.load(open(os.path.join(out_dir, META), encoding="utf-8"))
+    except (OSError, ValueError):
+        old = {}
+    data = {"game": game, "game_id": game_id, "date": time.strftime("%Y-%m-%d %H:%M"), "clips": old.get("clips", {})}
+    for w in clips:
+        data["clips"][os.path.basename(w["file"])] = {"label": w["label"], "score": round(w["score"], 2),
+                                                     "peak": round(w.get("peak") or 0, 2), "peak_s": round(w.get("peak_s") or w["score"], 2)}
+    with open(os.path.join(out_dir, META), "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+
+
+def custom_montage(out_path, files, title="Mina höjdpunkter"):
+    """Montage av klipp du själv valt (från xhu Klipp), även från olika sessioner."""
+    c = conf()
+    clips = []
+    files = [f for f in files if os.path.exists(f)]
+    for i, f in enumerate(files):
+        meta = {}
+        try:
+            meta = json.load(open(os.path.join(os.path.dirname(f), META), encoding="utf-8"))["clips"].get(os.path.basename(f), {})
+        except (OSError, ValueError, KeyError):
+            pass
+        label = meta.get("label") or re.sub(r"^\d+_", "", os.path.splitext(os.path.basename(f))[0]).replace("_", " ")
+        clips.append({"file": f, "label": label, "score": meta.get("score", 10 - i * 0.01), "start": i,
+                      "peak": meta.get("peak"), "peak_s": meta.get("peak_s", 0)})
+    out_dir = os.path.dirname(out_path)
+    os.makedirs(out_dir, exist_ok=True)
+    set_status("Gör ditt montage …")
+    try:
+        montage, vert = build_montage(clips, out_dir, title, c, keep_order=True)
+        if montage and os.path.abspath(montage) != os.path.abspath(out_path):
+            shutil.move(montage, out_path)
+            montage = out_path
+        if montage:
+            notify("✂ Ditt montage är klart", os.path.basename(out_path), out_dir)
+        else:
+            notify("Montaget kunde inte göras", "Välj minst två klipp som går att läsa.")
+        print(montage or "")
+        return 0 if montage else 1
+    finally:
+        set_status("")
+
+
 def safe(text):
     return re.sub(r"[^A-Za-z0-9åäöÅÄÖ _.-]+", "", text).strip().replace(" ", "_") or "klipp"
 
@@ -647,6 +717,8 @@ def safe(text):
 # ---------- huvudflöde ----------
 
 def main():
+    if len(sys.argv) >= 4 and sys.argv[1] == "montage":
+        return custom_montage(os.path.abspath(sys.argv[2]), [os.path.abspath(x) for x in sys.argv[3:]])
     if len(sys.argv) < 2:
         print(__doc__)
         return 1
@@ -714,13 +786,14 @@ def main():
                 w["file"] = out
                 clips.append(w)
         log(f"{len(clips)} klipp i {out_dir}")
+        write_meta(out_dir, clips, game, prof.get("id"))
 
         montage = vert_montage = None
         if want_montage and len(clips) >= 2:
             set_status(f"Gör montage av {game} …")
             montage, vert_montage = build_montage(clips, out_dir, game, c)
             if not montage:                      # reserv: klippen rakt av, utan intro
-                best = sorted(sorted(clips, key=lambda w: -w["score"])[:12], key=lambda w: w["start"])
+                best = clips[:20] if keep_order else sorted(sorted(clips, key=lambda w: -w["score"])[:12], key=lambda w: w["start"])
                 montage = os.path.join(out_dir, "Montage.mp4")
                 if not concat([w["file"] for w in best], montage):
                     montage = None
