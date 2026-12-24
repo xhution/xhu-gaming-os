@@ -313,7 +313,7 @@ def gui():
             v.addWidget(self.s_rec)
             v.addWidget(self.s_hl)
             r = QHBoxLayout()
-            mark = QPushButton("✂ Markera klipp")
+            mark = QPushButton("✂ Klipp nu")
             mark.setObjectName("primary")
             mark.clicked.connect(lambda: (sh([f"{BIN}/xhu-clip-mark"]), self.flash("Klipp markerat ✂")))
             r.addWidget(mark)
@@ -470,7 +470,7 @@ def gui():
                 self.s_time.setText("–")
             rec = s.get("recording")
             if rec:
-                self.s_rec.setText(f"<span style='color:#ff4646'>●</span> {'Spelar in' if rec == 'record' else 'Streamar'} · {fmt(time.time() - (s.get('rec_since') or time.time()))}")
+                self.s_rec.setText(f"<span style='color:#ff4646'>●</span> {'Spelar in' if rec == 'record' else ('Replay redo – Meta+Alt+K sparar' if rec == 'replay' else 'Streamar')} · {fmt(time.time() - (s.get('rec_since') or time.time()))}")
             else:
                 self.s_rec.setText("<span style='color:#666'>●</span> Ingen inspelning")
             self.s_hl.setText(f"{s.get('highlights', 0)} höjdpunkter · {s.get('marks', 0)} egna markeringar")

@@ -112,11 +112,14 @@ def load_profile(game, game_id=""):
         if appid and appid in (g.get("appids") or []):
             prof = g
             break
+    norm = lambda x: re.sub(r"[^a-z0-9]", "", (x or "").lower())
     if not prof:
         for g in data["games"]:
-            if g.get("match") and re.search(g["match"], game or "", re.I):
+            if g.get("match") and (re.search(g["match"], game or "", re.I) or re.search(g["match"].replace(" ", ""), norm(game))):
                 prof = g
                 break
+    if not prof:   # t.ex. "eldenring" från en .exe-fil
+        prof = next((g for g in data["games"] if len(norm(g.get("name"))) >= 4 and norm(g.get("name")) in norm(game)), None)
     out = dict(data["default"])
     out.update(prof or {})
     if not prof:

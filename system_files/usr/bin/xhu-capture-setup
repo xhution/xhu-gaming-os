@@ -240,12 +240,13 @@ class Setup(QWidget):
         self.m_off = ModeCard("–", "Inget", "Inget spelas in eller streamas. Du kan ändra det senare.")
         self.m_rec = ModeCard("●", "Spela in", "Varje spelomgång sparas som en videofil i den mapp du väljer.")
         self.m_str = ModeCard("◉", "Streama", "Sänd live till Twitch, YouTube, Kick eller din egen server.")
-        for i, c in enumerate((self.m_off, self.m_rec, self.m_str)):
+        self.m_rep = ModeCard("⟲", "Replay", "Som ShadowPlay: Meta+Alt+K sparar de senaste sekunderna. Kills och mål sparas automatiskt. Inga stora filer.")
+        for i, c in enumerate((self.m_off, self.m_rep, self.m_rec, self.m_str)):
             grid.addWidget(c, 0, i)
         body.addLayout(grid)
         body.addStretch(1)
         mode = self.conf.get("XHU_CAPTURE_MODE", "record")
-        {"off": self.m_off, "stream": self.m_str}.get(mode, self.m_rec).setChecked(True)
+        {"off": self.m_off, "stream": self.m_str, "replay": self.m_rep}.get(mode, self.m_rec).setChecked(True)
 
         later = QPushButton("Inte nu")
         later.setObjectName("ghost")
@@ -259,20 +260,24 @@ class Setup(QWidget):
         return w
 
     def mode(self):
+        if self.m_rep.isChecked():
+            return "replay"
         return "record" if self.m_rec.isChecked() else ("stream" if self.m_str.isChecked() else "off")
 
     def go_settings(self):
         if self.mode() == "off":
             self.save()
             return
-        rec = self.mode() == "record"
-        self.title2.setText("Inspelning" if rec else "Streaming")
+        rep = self.mode() == "replay"
+        rec = self.mode() == "record" or rep
+        self.title2.setText("Replay" if rep else ("Inspelning" if rec else "Streaming"))
         self.rec_box.setVisible(rec)
         self.str_box.setVisible(not rec)
         self.quality_f.setVisible(rec)
         self.bitrate_f.setVisible(not rec)
-        self.settings_page.header.set_total(3 if rec else 2)
-        self.next2.setText("Nästa" if rec else "Spara")
+        self.replay_f.setVisible(rep)
+        self.settings_page.header.set_total(3 if self.mode() == "record" else 2)
+        self.next2.setText("Nästa" if self.mode() == "record" else "Spara")
         self.stack.setCurrentIndex(1)
 
     # ---- sida 2: inställningar
@@ -351,6 +356,10 @@ class Setup(QWidget):
         self.bitrate_f = field("BITHASTIGHET", self.bitrate)
         grid.addWidget(self.quality_f, 1, 1)
         grid.addWidget(self.bitrate_f, 1, 1)
+        self.replay_len = combo([("30", "30 sekunder"), ("60", "60 sekunder"), ("120", "2 minuter"), ("300", "5 minuter")],
+                                self.conf.get("XHU_REPLAY_SECS", "60"))
+        self.replay_f = field("REPLAY SPARAR DE SENASTE", self.replay_len)
+        grid.addWidget(self.replay_f, 2, 0)
         body.addLayout(grid)
 
         # Val
@@ -387,8 +396,9 @@ class Setup(QWidget):
         w, body, foot = page(3)
         body.setSpacing(14)
         body.addWidget(label("Autoklipp", "h1"))
-        body.addWidget(label("CS2: varje kill blir ett klipp, och multikills och aces hamnar först. "
-                             "Andra spel: de mest intensiva ögonblicken hittas i ljudet. "
+        body.addWidget(label("CS2, Dota 2 och Rocket League: kills, mål och vinster blir klipp, och multikills och aces hamnar först. "
+                             "Alla andra spel – Steam, Epic/GOG (Heroic), Lutris, Battle.net, emulatorer och Minecraft: "
+                             "de mest intensiva ögonblicken hittas i ljud och bild, och lokal AI väljer de bästa. "
                              "Meta+Alt+K markerar ett eget klipp. Lägg egen musik i Musik/xhu-montage.", "muted", wrap=True))
         c = self.conf
         grid = QGridLayout()
@@ -505,6 +515,7 @@ class Setup(QWidget):
         mode = self.mode()
         vals = {
             "XHU_CAPTURE_MODE": mode,
+            "XHU_REPLAY_SECS": self.replay_len.currentData() or "60",
             "XHU_CAPTURE_AUTO": "yes" if self.t_auto.isChecked() else "no",
             "XHU_RECORD_DIR": self.dir_edit.text().strip() or default_videos(),
             "XHU_STREAM_PLATFORM": getattr(self, "platform", "twitch"),
@@ -567,7 +578,11 @@ class Setup(QWidget):
         res = dict(RESOLUTIONS)[v["XHU_RES"]]
         codec = dict(CODECS)[v["XHU_CODEC"]].split(" –")[0]
         auto = v["XHU_CAPTURE_AUTO"] == "yes"
-        if v["XHU_CAPTURE_MODE"] == "record":
+        if v["XHU_CAPTURE_MODE"] == "replay":
+            self.done_title.setText("Replay är på!")
+            text = (f"Tryck Meta+Alt+K mitt i spelet för att spara de senaste {v['XHU_REPLAY_SECS']} sekunderna.\n"
+                    f"Kills, mål och vinster sparas automatiskt. Klippen hamnar i xhu Media.\n{codec} · {res} · {v['XHU_FPS']} bilder/s")
+        elif v["XHU_CAPTURE_MODE"] == "record":
             self.done_title.setText("Inspelning är på!")
             text = f"Spelen sparas i {v['XHU_RECORD_DIR']}\n{codec} · {res} · {v['XHU_FPS']} bilder/s"
         elif v["XHU_CAPTURE_MODE"] == "stream":

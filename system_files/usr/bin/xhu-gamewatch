@@ -22,18 +22,23 @@ load_conf() {
   XHU_STREAM_URL="" XHU_STREAM_KEY="" XHU_CODEC=h264 XHU_RES=original XHU_FPS=60
   XHU_QUALITY=very_high XHU_STREAM_BITRATE=6000 XHU_MIC=no
   XHU_AI_STOP_ON_GAME=yes XHU_AI_RESTART_AFTER_GAME=no XHU_GAME_PATTERNS=""
-  XHU_CHAT_LOWPRIO=yes XHU_AUTOCLIP=yes XHU_CLIP_MONTAGE=yes XHU_CLIP_VERTICAL=yes XHU_CLIP_YOUTUBE=no
+  XHU_REPLAY_SECS=60 XHU_CHAT_LOWPRIO=yes XHU_AUTOCLIP=yes XHU_CLIP_MONTAGE=yes XHU_CLIP_VERTICAL=yes XHU_CLIP_YOUTUBE=no
   # shellcheck disable=SC1090
   [ -f "$CONF" ] && . "$CONF"
 }
 
 # Skriver ut "id|namn" för spelet som körs, eller inget
+# Steam (även icke-Steam-genvägar), Heroic, Lutris, Wine/Bottles, emulatorer och Minecraft.
+NOT_GAMES='^(explorer|services|winedevice|plugplay|svchost|rpcss|conhost|start|steam|steamwebhelper|steamerrorreporter|wineboot|winemenubuilder|tabtip|crashpad_handler|unitycrashhandler64|easyanticheat_eos_setup|battle\.net|agent|epicgameslauncher|galaxyclient|galaxyclient helper|eadesktop|eabackgroundservice|upc|ubisoftconnect|uplaywebcore|rockstarservice|launcher|socialclubhelper|riotclientservices|ealauncher|origin|setup|unins000|vc_redist.*|dxsetup)$'
+
+pretty() { sed -E 's/\.exe$//I; s/[-_]+(Win64|Win32|x64|Shipping|DX11|DX12|Vulkan)//Ig; s/[_-]+/ /g' <<<"$1"; }
+
 detect_game() {
-  local line id name manifest
+  local line id name manifest exe
   line=$(pgrep -af 'SteamLaunch AppId=[0-9]+' | head -n 1)
   if [ -n "$line" ]; then
     id=$(grep -oE 'AppId=[0-9]+' <<<"$line" | head -n 1 | cut -d= -f2)
-    name="Steam-spel $id"
+    name=""
     for manifest in "$HOME/.local/share/Steam/steamapps/appmanifest_$id.acf" \
                     "$HOME/.steam/steam/steamapps/appmanifest_$id.acf"; do
       if [ -f "$manifest" ]; then
@@ -41,10 +46,53 @@ detect_game() {
         break
       fi
     done
+    if [ -z "$name" ]; then   # icke-Steam-spel tillagt i Steam: ta namnet från programmet
+      exe=$(grep -oE '[^/\\ ]+\.exe' <<<"$line" | tail -n 1)
+      [ -z "$exe" ] && exe=$(awk '{print $NF}' <<<"${line##* -- }" | xargs -r basename 2>/dev/null)
+      name=$(pretty "${exe:-Steam-spel $id}")
+    fi
     echo "steam-$id|$name"; return
   fi
-  if pgrep -f 'lutris-wrapper' >/dev/null; then echo "lutris|Lutris-spel"; return; fi
-  if pgrep -f 'legendary.*launch|gogdl.*launch|nile.*launch' >/dev/null; then echo "heroic|Heroic-spel"; return; fi
+  # Heroic (Epic via legendary, GOG via gogdl, Amazon via nile)
+  line=$(pgrep -af 'legendary.* launch |gogdl.* launch |nile.* launch ' | grep -v defunct | head -n 1)
+  if [ -n "$line" ]; then
+    id=$(sed -E 's/.* launch +("[^"]*"|[^ ]+).*/\1/' <<<"$line" | tr -d '"')
+    name=$(python3 - "$id" <<'PY' 2>/dev/null
+import json, os, sys
+i = sys.argv[1]
+for p in ("~/.config/heroic/legendaryConfig/legendary/installed.json", "~/.config/legendary/installed.json"):
+    try:
+        d = json.load(open(os.path.expanduser(p)))
+        if i in d:
+            print(d[i].get("title") or i); sys.exit()
+    except Exception:
+        pass
+print(os.path.basename(i.rstrip("/")))
+PY
+)
+    echo "heroic-$(printf %s "$id" | tr -c 'A-Za-z0-9' '_' | cut -c1-40)|${name:-Heroic-spel}"; return
+  fi
+  # Lutris: lutris-wrapper "Spelets namn" ...
+  line=$(pgrep -af 'lutris-wrapper' | grep -v defunct | head -n 1)
+  if [ -n "$line" ]; then
+    name=$(sed -E 's/.*lutris-wrapper +//; s/ +[0-9]+ +[0-9]+( .*)?$//' <<<"$line" | cut -c1-60)
+    echo "lutris-$(printf %s "$name" | tr -c 'A-Za-z0-9' '_')|${name:-Lutris-spel}"; return
+  fi
+  # Minecraft (Java)
+  if pgrep -af 'java.*(net\.minecraft|minecraft\.client|-Dminecraft)' >/dev/null; then echo "minecraft|Minecraft"; return; fi
+  # emulatorer
+  line=$(pgrep -ax 'retroarch|dolphin-emu|pcsx2-qt|rpcs3|ppsspp|PPSSPPSDL|Ryujinx|ryujinx|cemu|Cemu|duckstation-qt|xemu|shadps4' | head -n 1)
+  if [ -n "$line" ]; then
+    name=$(basename "$(awk '{print $2}' <<<"$line")")
+    echo "emu-$name|$(sed 's/-qt$//; s/-emu$//' <<<"$name" | sed 's/.*/\u&/')"; return
+  fi
+  # Wine / Bottles: första .exe som inte är en launcher eller systemprocess
+  while read -r exe; do
+    [ -z "$exe" ] && continue
+    if ! grep -qiE "$NOT_GAMES" <<<"${exe%.*}"; then
+      echo "wine-$(printf %s "${exe%.*}" | tr -c 'A-Za-z0-9' '_')|$(pretty "$exe")"; return
+    fi
+  done < <(pgrep -a -f '\.exe' | grep -oiE '[^/\\ ]+\.exe' | awk '!seen[tolower($0)]++')
   if [ -n "$XHU_GAME_PATTERNS" ] && pgrep -f "$XHU_GAME_PATTERNS" >/dev/null; then echo "custom|Spel"; return; fi
 }
 
@@ -59,12 +107,19 @@ capture_args() {
 start_capture() {
   local name="$1" out
   [ "$XHU_CAPTURE_AUTO" = "yes" ] || return
-  [ "$XHU_CAPTURE_MODE" = "record" ] || [ "$XHU_CAPTURE_MODE" = "stream" ] || return
+  case "$XHU_CAPTURE_MODE" in record|stream|replay) ;; *) return ;; esac
   if ! command -v gpu-screen-recorder >/dev/null; then
     notify "Inspelning saknas" "gpu-screen-recorder är inte installerat." ; return
   fi
   capture_args
-  if [ "$XHU_CAPTURE_MODE" = "record" ]; then
+  if [ "$XHU_CAPTURE_MODE" = "replay" ]; then
+    # Replay: spelar hela tiden in de senaste sekunderna i minnet. Meta+Alt+K sparar dem som ett klipp.
+    out="$STATE_DIR/replay"
+    rm -rf "$out"; mkdir -p "$out"
+    ARGS+=(-c mp4 -q "$XHU_QUALITY" -r "${XHU_REPLAY_SECS:-60}" -o "$out")
+    echo "$XHU_RECORD_DIR/Klipp/$(safe_name "$name")_$(date +%Y-%m-%d_%H-%M-%S)" > "$STATE_DIR/replay.dest"
+    MSG="Replay redo: $name"
+  elif [ "$XHU_CAPTURE_MODE" = "record" ]; then
     mkdir -p "$XHU_RECORD_DIR"
     out="$XHU_RECORD_DIR/$(safe_name "$name")_$(date +%Y-%m-%d_%H-%M-%S).mp4"
     ARGS+=(-c mp4 -q "$XHU_QUALITY" -o "$out")
@@ -83,7 +138,7 @@ start_capture() {
   sleep 2
   if ! kill -0 "$(cat "$STATE_DIR/capture.pid")" 2>/dev/null; then
     # Ingen hårdvarukodning (t.ex. i en virtuell maskin) – prova med processorn
-    if [ "$XHU_CAPTURE_MODE" = "record" ]; then
+    if [ "$XHU_CAPTURE_MODE" != "stream" ]; then
       T0=$(date +%s.%N)
       gpu-screen-recorder "${ARGS[@]}" -encoder cpu >"$STATE_DIR/capture.log" 2>&1 &
       echo $! > "$STATE_DIR/capture.pid"; sleep 2
@@ -93,11 +148,15 @@ start_capture() {
     # Status för xhu-status / xhu Portal
     echo "$XHU_CAPTURE_MODE" > "$STATE_DIR/capture.mode"
     echo "$T0" > "$STATE_DIR/capture.since"
-    if [ "$XHU_CAPTURE_MODE" = "record" ]; then echo "$out" > "$STATE_DIR/capture.target"
+    if [ "$XHU_CAPTURE_MODE" != "stream" ]; then echo "$out" > "$STATE_DIR/capture.target"
     else echo "${XHU_STREAM_PLATFORM:-egen server}" > "$STATE_DIR/capture.target"; fi
     log "$MSG"
     /usr/bin/xhu-theme play xhu-record-start >/dev/null 2>&1 &
-    notify "● $MSG" "Stoppas automatiskt när spelet stängs." xhu-capture
+    if [ "$XHU_CAPTURE_MODE" = "replay" ]; then
+      notify "⟲ $MSG" "Tryck Meta+Alt+K för att spara de senaste ${XHU_REPLAY_SECS:-60} sekunderna." xhu-capture
+    else
+      notify "● $MSG" "Stoppas automatiskt när spelet stängs." xhu-capture
+    fi
   else
     rm -f "$STATE_DIR/capture.pid"
     notify "Inspelningen kunde inte starta" "Se $STATE_DIR/capture.log" xhu-capture
@@ -117,7 +176,13 @@ stop_capture() {
     kill -INT "$pid"   # gpu-screen-recorder sparar filen vid SIGINT
     for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
     kill -0 "$pid" 2>/dev/null && kill -TERM "$pid" 2>/dev/null
-    if [ "$mode" = "record" ] && [ "$XHU_AUTOCLIP" = "yes" ] && [ -f "$file" ]; then
+    if [ "$mode" = "replay" ]; then
+      local dest n
+      dest=$(cat "$STATE_DIR/replay.dest" 2>/dev/null)
+      n=$(ls "$dest"/*.mp4 2>/dev/null | wc -l)
+      rm -rf "$file" "$STATE_DIR/replay.dest"
+      [ "$n" -gt 0 ] && notify "✂ $n replay-klipp sparade" "Öppna xhu Media för att se dem eller göra ett montage." xhu-clip
+    elif [ "$mode" = "record" ] && [ "$XHU_AUTOCLIP" = "yes" ] && [ -f "$file" ]; then
       autoclip "$file" "$since"
     elif [ "$XHU_CAPTURE_MODE" = "record" ]; then
       notify "Inspelningen är sparad" "I $XHU_RECORD_DIR" xhu-capture

@@ -104,6 +104,40 @@ def write_event(kind, **extra):
     with open(EVENTS, "a") as fh:
         fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
     log(f"händelse: {ev}")
+    replay_save(kind, extra)
+
+
+# Replay-läge: höjdpunkter sparas direkt som klipp (några sekunder efter händelsen).
+REPLAY_LABEL = {"kill": "Kill", "goal": "Mål", "epicsave": "Räddning", "demolish": "Demo", "win": "Vinst", "hattrick": "Hattrick"}
+_replay = {"timer": None, "kills": 0, "label": ""}
+
+
+def replay_save(kind, extra):
+    try:
+        if open(os.path.join(RUN, "capture.mode")).read().strip() != "replay":
+            return
+    except OSError:
+        return
+    if kind not in REPLAY_LABEL:
+        return
+    import threading
+    st = _replay
+    if kind == "kill":
+        st["kills"] += 1
+        rk = extra.get("round_kills") or st["kills"]
+        st["label"] = {2: "2K", 3: "3K", 4: "4K", 5: "ACE"}.get(rk, "Kill")
+    else:
+        st["label"] = REPLAY_LABEL[kind]
+    if st["timer"]:
+        st["timer"].cancel()          # fler kills i rad → ett klipp med alla
+
+    def fire():
+        label, st["kills"], st["timer"] = st["label"], 0, None
+        import subprocess
+        subprocess.Popen(["/usr/bin/xhu-clip-mark", "--auto", label], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    st["timer"] = threading.Timer(6.0, fire)
+    st["timer"].daemon = True
+    st["timer"].start()
 
 
 def steam_libraries():

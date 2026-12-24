@@ -1,11 +1,52 @@
 #!/bin/bash
-# xhu gaming OS – markera ett eget klipp just nu (kortkommando Meta+Alt+K)
+# xhu gaming OS – Meta+Alt+K
+#  • vid inspelning: markerar ett eget klipp (klipps ut när spelet är slut)
+#  • i replay-läge: sparar de senaste sekunderna som ett klipp direkt
+#  • --auto LABEL: sparar replay automatiskt (används av xhu-clipd vid kills, mål osv.)
 RUN="${XDG_RUNTIME_DIR:-/tmp}/xhu-gamewatch"
 mkdir -p "$RUN"
+AUTO=""; LABEL="Replay"
+[ "$1" = "--auto" ] && { AUTO=1; LABEL="${2:-Höjdpunkt}"; }
+mode=$(cat "$RUN/capture.mode" 2>/dev/null)
+
+if [ "$mode" = "replay" ] && [ -f "$RUN/capture.pid" ]; then
+  pid=$(cat "$RUN/capture.pid"); dir=$(cat "$RUN/capture.target"); dest=$(cat "$RUN/replay.dest")
+  before=$(ls "$dir"/*.mp4 2>/dev/null | wc -l)
+  kill -USR1 "$pid" 2>/dev/null || exit 1
+  [ -z "$AUTO" ] && /usr/bin/xhu-theme play xhu-clip >/dev/null 2>&1 &
+  for _ in $(seq 1 40); do
+    sleep 0.25
+    [ "$(ls "$dir"/*.mp4 2>/dev/null | wc -l)" -gt "$before" ] && break
+  done
+  new=$(ls -t "$dir"/*.mp4 2>/dev/null | head -n 1)
+  [ -n "$new" ] || { notify-send -a "xhu gaming OS" -i xhu-capture "Replay kunde inte sparas" "" 2>/dev/null; exit 1; }
+  sleep 0.6   # låt filen skrivas klart
+  mkdir -p "$dest"
+  n=$(( $(ls "$dest"/[0-9]*.mp4 2>/dev/null | wc -l) + 1 ))
+  safe=$(tr -c 'A-Za-z0-9åäöÅÄÖ' '_' <<<"$LABEL" | sed 's/_*$//')
+  out=$(printf '%s/%02d_%s.mp4' "$dest" "$n" "$safe")
+  mv "$new" "$out"
+  python3 - "$dest" "$(basename "$out")" "$LABEL" "$(basename "$dest")" <<'PY'
+import json, os, sys, time
+d, f, label, base = sys.argv[1:5]
+p = os.path.join(d, ".klipp.json")
+try:
+    m = json.load(open(p))
+except Exception:
+    m = {"game": base.rsplit("_", 2)[0].replace("_", " "), "date": time.strftime("%Y-%m-%d %H:%M"), "clips": {}}
+m["clips"][f] = {"label": label, "score": 4 if label != "Replay" else 3, "peak": 0, "peak_s": 0}
+json.dump(m, open(p, "w"), ensure_ascii=False, indent=1)
+PY
+  if [ -z "$AUTO" ]; then
+    notify-send -a "xhu gaming OS" -i xhu-clip -t 2500 "✂ Replay sparat" "$(basename "$out")" 2>/dev/null
+  fi
+  exit 0
+fi
+
 printf '{"t": %s, "type": "manual"}\n' "$(date +%s.%2N)" >> "$RUN/events.jsonl"
 /usr/bin/xhu-theme play xhu-clip >/dev/null 2>&1 &
 if [ -f "$RUN/capture.pid" ]; then
   notify-send -a "xhu gaming OS" -i xhu-clip -t 2500 "✂ Klipp markerat" "Det klipps ut när spelet är slut." 2>/dev/null
 else
-  notify-send -a "xhu gaming OS" -i xhu-capture -t 3000 "Ingen inspelning pågår" "Klipp kan bara markeras medan ett spel spelas in." 2>/dev/null
+  notify-send -a "xhu gaming OS" -i xhu-capture -t 3000 "Ingen inspelning pågår" "Slå på inspelning eller replay i xhu Media." 2>/dev/null
 fi

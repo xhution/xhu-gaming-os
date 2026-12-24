@@ -229,3 +229,11 @@ Under **Portal → xhu Tune och Spelprofiler** bockar du i dina spel och trycker
 - En variant som får spelet att krascha hoppas över automatiskt.
 - Byter du Nvidia-drivrutin testar Tune om, eftersom det kan ändra vad som är bäst.
 - I terminalen visar `xhu-tune status` läget för alla spel.
+
+## Inspelning i alla spel och replay-läge
+xhu känner igen spel från **Steam** (även icke-Steam-spel som du lagt till), **Heroic** (Epic, GOG, Amazon), **Lutris**, **Wine och Bottles** (till exempel Battle.net-spel), **emulatorer** (RetroArch, Dolphin, PCSX2, RPCS3 med flera) och **Minecraft**. Varje spel får sitt riktiga namn, så autoklipparen hittar rätt spelprofil.
+
+**Replay-läge** (xhu Media → Inspelning och streaming → *Replay*) fungerar som ShadowPlay:
+- Datorn håller hela tiden de senaste 30 sekunderna, 60 sekunderna, 2 minuterna eller 5 minuterna i minnet. Inga stora filer sparas.
+- **Meta+Alt+K** sparar dem direkt som ett klipp i xhu Media.
+- I CS2, Dota 2 och Rocket League sparas kills, multikills, mål och vinster automatiskt. Flera kills i rad blir ett klipp.
