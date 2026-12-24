@@ -199,3 +199,9 @@ Behöver du en tjänst igen: `sudo systemctl unmask <tjänst>`.
 - `system_files/` – egna filer (bakgrunder, configs) kopieras in i systemet
 
 Varje push till `main` bygger en ny version. Något som gick sönder? Välj förra versionen i bootmenyn.
+
+## Discord (Vesktop)
+xhu gaming OS levereras med **Vesktop**, en Discord-app som är lättare än den officiella och som fungerar bättre på Linux (skärmdelning med ljud, Wayland).
+- På datorer som redan har xhu installerat hämtas Vesktop automatiskt vid nästa inloggning.
+- Vesktop får temat **xhu gaming** (svart och lime) första gången. Du kan stänga av det under Vencord → Themes.
+- **Medan du spelar** får Discord mindre CPU- och diskprioritet, så att spelet får datorkraften. Röst fungerar som vanligt. Stäng av det med `XHU_CHAT_LOWPRIO=no` i `~/.config/xhu/capture.conf`.

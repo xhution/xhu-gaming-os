@@ -22,7 +22,7 @@ load_conf() {
   XHU_STREAM_URL="" XHU_STREAM_KEY="" XHU_CODEC=h264 XHU_RES=original XHU_FPS=60
   XHU_QUALITY=very_high XHU_STREAM_BITRATE=6000 XHU_MIC=no
   XHU_AI_STOP_ON_GAME=yes XHU_AI_RESTART_AFTER_GAME=no XHU_GAME_PATTERNS=""
-  XHU_AUTOCLIP=yes XHU_CLIP_MONTAGE=yes XHU_CLIP_VERTICAL=yes XHU_CLIP_YOUTUBE=no
+  XHU_CHAT_LOWPRIO=yes XHU_AUTOCLIP=yes XHU_CLIP_MONTAGE=yes XHU_CLIP_VERTICAL=yes XHU_CLIP_YOUTUBE=no
   # shellcheck disable=SC1090
   [ -f "$CONF" ] && . "$CONF"
 }
@@ -137,6 +137,17 @@ autoclip() {
     >>"$STATE_DIR/clip.log" 2>&1 < /dev/null &
 }
 
+# Discord-appar (Vesktop, Discord, Dorion) får mindre CPU och disk medan du spelar.
+# Ändras via systemd-cgroups, så det går att återställa utan root.
+chat_priority() {
+  local w=$1 unit
+  [ "$XHU_CHAT_LOWPRIO" = "no" ] && return
+  for unit in $(systemctl --user list-units --type=scope --plain --no-legend 2>/dev/null \
+                | awk '{print $1}' | grep -Ei 'vencord|vesktop|discord|dorion|legcord'); do
+    systemctl --user set-property --runtime "$unit" CPUWeight="$w" IOWeight="$w" 2>/dev/null
+  done
+}
+
 game_started() {
   local id="$1" name="$2"
   log "Spel startat: $name ($id)"
@@ -149,10 +160,12 @@ game_started() {
     notify "AI pausad" "$name startade – den lokala AI:n är avstängd så spelet får hela grafikkortet." xhu-ai-off
   fi
   start_capture "$name"
+  chat_priority 20
 }
 
 game_ended() {
   log "Spel slutade: $1"
+  chat_priority 100
   rm -f "$STATE_DIR/game" "$STATE_DIR/game.id"
   stop_capture
   if [ "$XHU_AI_RESTART_AFTER_GAME" = "yes" ] && [ -f "$STATE_DIR/ai-was-on" ]; then

@@ -1,0 +1,53 @@
+#!/usr/bin/bash
+# xhu gaming OS – ser till att Discord (Vesktop) finns och får xhu-temat.
+# Körs vid inloggning (xhu-chat-setup.service). Gör inget om allt redan är klart.
+set -u
+APP=dev.vencord.Vesktop
+STATE="$HOME/.local/state/xhu"
+mkdir -p "$STATE"
+
+notify() { notify-send -a "xhu gaming OS" -i dev.vencord.Vesktop "$@" 2>/dev/null || true; }
+
+install_theme() {
+  local base="$HOME/.var/app/$APP/config/vesktop"
+  mkdir -p "$base/themes" "$base/settings"
+  cp -f /usr/share/xhu-gaming-os/vesktop/xhu.theme.css "$base/themes/xhu.theme.css"
+  # slå på temat första gången – rör aldrig dina egna inställningar efter det
+  if [ ! -f "$STATE/vesktop-theme-v1" ]; then
+    python3 - "$base/settings/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+try:
+    s = json.load(open(p))
+except Exception:
+    s = {}
+themes = s.setdefault("enabledThemes", [])
+if "xhu.theme.css" not in themes:
+    themes.append("xhu.theme.css")
+json.dump(s, open(p, "w"), indent=2)
+PY
+    touch "$STATE/vesktop-theme-v1"
+  fi
+}
+
+if flatpak info "$APP" >/dev/null 2>&1; then
+  install_theme
+  exit 0
+fi
+[ -f "$STATE/vesktop-skip" ] && exit 0
+
+# vänta på nätet
+for _ in $(seq 1 30); do
+  curl -fsS -o /dev/null --max-time 5 https://dl.flathub.org && break
+  sleep 10
+done
+
+notify "Installerar Discord" "Vesktop – en lättare Discord-app med skärmdelning med ljud. Tar någon minut."
+flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+if flatpak --user install -y --noninteractive flathub "$APP"; then
+  install_theme
+  notify "Discord är klar" "Öppna Vesktop i appmenyn och logga in. Under spel sänks dess prioritet automatiskt så att spelet får datorkraften."
+else
+  notify "Discord kunde inte installeras" "Försöker igen om en stund. Du kan också installera Vesktop från Bazaar."
+  exit 1
+fi

@@ -1,0 +1,14 @@
+[Unit]
+Description=xhu gaming OS: Discord (Vesktop) med xhu-tema
+After=graphical-session.target network-online.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/xhu-chat-setup
+Restart=on-failure
+RestartSec=300
+Nice=10
+
+[Install]
+WantedBy=graphical-session.target

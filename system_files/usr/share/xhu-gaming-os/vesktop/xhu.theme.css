@@ -1,0 +1,48 @@
+/**
+ * @name xhu gaming
+ * @description Svart med lime – samma stil som xhu gaming OS.
+ * @author xhu
+ * @version 1.0.0
+ */
+:root, .theme-dark, .theme-darker, .theme-midnight, .visual-refresh {
+  --xhu-lime: #BFFF00;
+  --background-primary: #0b0b0b;
+  --background-secondary: #101010;
+  --background-secondary-alt: #0d0d0d;
+  --background-tertiary: #070707;
+  --background-base-low: #0b0b0b;
+  --background-base-lower: #080808;
+  --background-base-lowest: #050505;
+  --background-surface-high: #141414;
+  --background-surface-higher: #181818;
+  --background-surface-highest: #1c1c1c;
+  --bg-overlay-2: #101010;
+  --bg-base-primary: #0b0b0b;
+  --bg-base-secondary: #101010;
+  --bg-base-tertiary: #070707;
+  --background-floating: #121212;
+  --background-modifier-hover: rgba(191, 255, 0, .06);
+  --background-modifier-selected: rgba(191, 255, 0, .12);
+  --background-modifier-active: rgba(191, 255, 0, .16);
+  --channeltextarea-background: #141414;
+  --brand-experiment: #BFFF00;
+  --brand-500: #BFFF00;
+  --brand-560: #a6de00;
+  --button-filled-brand-background: #BFFF00;
+  --button-filled-brand-background-hover: #a6de00;
+  --button-filled-brand-text: #0b0b0b;
+  --text-link: #BFFF00;
+  --interactive-active: #ffffff;
+  --mention-foreground: #BFFF00;
+  --mention-background: rgba(191, 255, 0, .12);
+  --info-positive-foreground: #BFFF00;
+  --status-positive: #BFFF00;
+  --green-360: #BFFF00;
+  --scrollbar-auto-thumb: #2a2a2a;
+  --scrollbar-thin-thumb: #2a2a2a;
+  --font-primary: Inter, "Noto Sans", sans-serif;
+  --font-display: Inter, "Noto Sans", sans-serif;
+}
+/* knappar med mörk text på lime */
+[class*="colorBrand"], [class*="lookFilled"][class*="colorBrand"] { color: #0b0b0b !important; }
+::selection { background: rgba(191, 255, 0, .35); }
