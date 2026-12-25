@@ -29,7 +29,7 @@ mkdir -p /usr/share/ublue-os/just
 cat /usr/share/xhu-gaming-os/xhu.just >> /usr/share/ublue-os/just/60-custom.just
 
 # --- Utseende: färgschema, ikoner, inloggningsskärm ---
-chmod 0755 /usr/bin/xhu-theme-apply /usr/bin/xhu-ai-ui /usr/bin/xhu-status /usr/bin/xhu-clipd /usr/bin/xhu-clip-mark /usr/bin/xhu-clip-session /usr/bin/xhu-youtube /usr/bin/xhu-toggle /usr/bin/xhu-coach /usr/bin/xhu-pt /usr/bin/xhu-klipp /usr/bin/xhu-overlay /usr/bin/xhu-tune /usr/bin/xhu-capture-stop /usr/bin/xhu-stream-brb /usr/bin/xhu-gaming-mode /usr/bin/xhu-game-profiles /usr/bin/xhu-cs2-server /usr/libexec/xhu-autologin /usr/libexec/xhu-chat-setup /usr/bin/xhu-theme /usr/bin/xhu-remote
+chmod 0755 /usr/bin/xhu-theme-apply /usr/bin/xhu-ai-ui /usr/bin/xhu-status /usr/bin/xhu-clipd /usr/bin/xhu-clip-mark /usr/bin/xhu-clip-session /usr/bin/xhu-youtube /usr/bin/xhu-toggle /usr/bin/xhu-coach /usr/bin/xhu-pt /usr/bin/xhu-klipp /usr/bin/xhu-overlay /usr/bin/xhu-tune /usr/bin/xhu-capture-stop /usr/bin/xhu-stream-brb /usr/bin/xhu-windows /usr/libexec/xhu-windows-boot /usr/bin/xhu-gaming-mode /usr/bin/xhu-game-profiles /usr/bin/xhu-cs2-server /usr/libexec/xhu-autologin /usr/libexec/xhu-chat-setup /usr/bin/xhu-theme /usr/bin/xhu-remote
 gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
 echo "Inloggning – installerat: $(rpm -q sddm plasma-login-manager 2>/dev/null | tr '\n' ' ')"
 ls /usr/share/sddm/themes 2>/dev/null || true
@@ -85,6 +85,7 @@ dnf5 install -y python3-qrcode || true   # QR-koden i xhu Mobil
 # Startmenyn (GRUB) i xhu-stil + Windows i listan
 chmod 0755 /usr/libexec/xhu-grub-theme
 rpm -q os-prober >/dev/null 2>&1 || dnf5 install -y os-prober || true
+rpm -q efibootmgr >/dev/null 2>&1 || dnf5 install -y efibootmgr || true   # Windows-bryggan
 systemctl enable xhu-grub-theme.service
 command -v ffmpeg >/dev/null || dnf5 install -y ffmpeg || dnf5 install -y ffmpeg-free || true
 echo "ffmpeg: $(command -v ffmpeg || echo saknas)"

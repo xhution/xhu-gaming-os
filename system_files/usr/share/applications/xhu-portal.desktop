@@ -6,7 +6,7 @@ Exec=/usr/bin/xhu-portal
 Icon=xhu-portal
 Categories=System;Settings;
 Keywords=portal;installera;program;inställningar;
-Actions=uppdatera;spelprofiler;cs2;gamingmode;mobil;tema;
+Actions=uppdatera;spelprofiler;cs2;gamingmode;mobil;tema;windows;
 
 [Desktop Action uppdatera]
 Name=Uppdatera systemet
@@ -31,3 +31,7 @@ Exec=/usr/bin/xhu-remote
 [Desktop Action tema]
 Name=Tema
 Exec=/usr/bin/xhu-theme
+
+[Desktop Action windows]
+Name=Starta om till Windows
+Exec=/usr/bin/xhu-windows

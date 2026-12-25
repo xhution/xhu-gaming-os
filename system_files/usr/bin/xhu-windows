@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""xhu Windows-bryggan.
+
+Vissa spel (Destiny 2, Apex, PUBG …) har anti-cheat som stänger ute Linux. Bryggan låter dig
+starta om direkt till Windows med ett klick – och starta spelet där av sig själv.
+
+  xhu-windows                 fönstret (dina Windows-spel, starta om, Windows-installationen)
+  xhu-windows reboot [APPID]  starta om till Windows, och starta spelet där om APPID anges
+  xhu-windows ask APPID NAMN  frågan som spelvakten visar när du startar ett sådant spel
+  xhu-windows check APPID     slutkod 0 om spelet bara fungerar i Windows
+  xhu-windows status          visar om Windows hittas i UEFI
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+SYS_LIST = os.environ.get("XHU_WINDOWS_GAMES", "/usr/share/xhu-gaming-os/windows-games.json")
+USER_LIST = os.path.join(HOME, ".config/xhu/windows-games.json")
+IGNORE = os.path.join(HOME, ".config/xhu/windows-ignore.json")
+HELPER = os.environ.get("XHU_WINDOWS_HELPER", "/usr/libexec/xhu-windows-boot")
+LOGO = "/usr/share/pixmaps/xhu-gaming-os.png"
+WIN_URL = "https://github.com/xhution/xhu-gaming-os/tree/main/windows"
+STEAM = [os.path.join(HOME, ".local/share/Steam"), os.path.join(HOME, ".steam/steam")]
+LIME = "#BFFF00"
+
+
+def load_json(p, default):
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def games():
+    """Alla kända Windows-spel: systemets lista + dina egna."""
+    out = {}
+    for src in (SYS_LIST, USER_LIST):
+        for g in load_json(src, {}).get("games", []):
+            if str(g.get("appid", "")).isdigit():
+                out[str(g["appid"])] = {"appid": str(g["appid"]), "name": g.get("name", g["appid"]), "why": g.get("why", "")}
+    return out
+
+
+def installed():
+    """Steam-spel som är installerade på xhu gaming OS (namn per appid)."""
+    found, libs = {}, set()
+    for root in STEAM:
+        libs.add(os.path.join(root, "steamapps"))
+        try:
+            vdf = open(os.path.join(root, "steamapps/libraryfolders.vdf"), encoding="utf-8", errors="ignore").read()
+            for p in re.findall(r'"path"\s+"([^"]+)"', vdf):
+                libs.add(os.path.join(p, "steamapps"))
+        except OSError:
+            pass
+    for lib in libs:
+        for m in glob.glob(os.path.join(lib, "appmanifest_*.acf")):
+            try:
+                t = open(m, encoding="utf-8", errors="ignore").read()
+            except OSError:
+                continue
+            a, n = re.search(r'"appid"\s+"(\d+)"', t), re.search(r'"name"\s+"([^"]+)"', t)
+            if a:
+                found[a.group(1)] = n.group(1) if n else a.group(1)
+    return found
+
+
+def ignored():
+    return set(load_json(IGNORE, []))
+
+
+def set_ignored(appid, on=True):
+    s = ignored()
+    s.add(appid) if on else s.discard(appid)
+    os.makedirs(os.path.dirname(IGNORE), exist_ok=True)
+    with open(IGNORE, "w", encoding="utf-8") as f:
+        json.dump(sorted(s), f)
+
+
+def helper(*args):
+    cmd = [HELPER, *args] if os.geteuid() == 0 or os.environ.get("XHU_WINDOWS_NOPKEXEC") else ["pkexec", HELPER, *args]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def status():
+    code, out = helper("--status")
+    return code == 0, out
+
+
+def reboot(appid=None, name="", do_reboot=True):
+    """Sätt Windows som nästa start (och lappen med spelet), starta sedan om."""
+    args = ["--launch", f"steam://rungameid/{appid}", name or appid] if appid else []
+    code, out = helper(*args)
+    if code != 0:
+        return False, out or "Kunde inte ställa in omstarten."
+    if do_reboot and not os.environ.get("XHU_WINDOWS_DRY"):
+        subprocess.Popen(["systemctl", "reboot"])
+    return True, out
+
+
+# ---------------------------------------------------------------------------- fönster
+def gui(mode="main", appid=None, name=""):
+    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtGui import QIcon, QPixmap
+    from PyQt6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                                 QScrollArea, QVBoxLayout, QWidget)
+
+    app = QApplication(sys.argv)
+    app.setDesktopFileName("xhu-windows")
+    app.setStyleSheet(f"""
+      QWidget {{ background:#0a0a0a; color:#f2f2f2; font-family:Inter; font-size:14px; }}
+      QLabel#h {{ font-size:20px; font-weight:800; }} QLabel#lbl {{ color:{LIME}; font-size:11px; font-weight:800; letter-spacing:2px; }}
+      QLabel#muted {{ color:#8a8a8a; }} QFrame#card {{ background:#141414; border:1px solid #262626; border-radius:14px; }}
+      QPushButton {{ background:#1b1b1b; border:1px solid #2c2c2c; border-radius:10px; padding:9px 16px; font-weight:700; }}
+      QPushButton:hover {{ border-color:{LIME}; }}
+      QPushButton#primary {{ background:{LIME}; color:#000; border:0; }}
+      QPushButton#primary:disabled {{ background:#3a4a10; color:#222; }}
+      QLineEdit {{ background:#0f0f0f; border:1px solid #2c2c2c; border-radius:10px; padding:8px 10px; }}
+      QLabel, QCheckBox {{ background:transparent; }} QCheckBox {{ color:#bbb; spacing:8px; }}
+      QCheckBox::indicator {{ width:18px; height:18px; border:1px solid #444; border-radius:5px; background:#111; }}
+      QCheckBox::indicator:checked {{ background:{LIME}; border-color:{LIME}; }}
+      QScrollArea, QScrollArea > QWidget > QWidget {{ border:0; background:transparent; }}
+      QWidget#inner, QWidget#row {{ background:transparent; }}
+      QScrollBar:vertical {{ background:#141414; width:8px; margin:0; }} QScrollBar::handle:vertical {{ background:#333; border-radius:4px; min-height:30px; }}
+      QScrollBar::add-line, QScrollBar::sub-line {{ height:0; }}
+    """)
+
+    def lab(t, obj=None, wrap=True):
+        l = QLabel(t)
+        if obj:
+            l.setObjectName(obj)
+        l.setWordWrap(wrap)
+        return l
+
+    def busy_reboot(btn, aid, nm):
+        btn.setEnabled(False)
+        btn.setText("Startar om …")
+        QApplication.processEvents()
+        ok, msg = reboot(aid, nm)
+        if not ok:
+            btn.setEnabled(True)
+            btn.setText("Försök igen")
+            err.setText("⚠ " + msg)
+        else:
+            QTimer.singleShot(4000, app.quit)
+
+    win = QWidget()
+    win.setWindowTitle("xhu Windows-bryggan")
+    win.setWindowIcon(QIcon(LOGO))
+    lay = QVBoxLayout(win)
+    lay.setContentsMargins(26, 22, 26, 22)
+    lay.setSpacing(12)
+    head = QHBoxLayout()
+    logo = QLabel()
+    pm = QPixmap(LOGO)
+    if not pm.isNull():
+        logo.setPixmap(pm.scaled(40, 40, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+    head.addWidget(logo)
+    head.addWidget(lab("WINDOWS-BRYGGAN", "lbl", False))
+    head.addStretch(1)
+    lay.addLayout(head)
+    err = lab("", "muted")
+    err.setStyleSheet("color:#ff7a7a;")
+
+    if mode == "ask":
+        # frågan när du startar ett spel som bara fungerar i Windows
+        g = games().get(appid, {"name": name or appid, "why": ""})
+        win.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        win.resize(540, 320)
+        lay.addWidget(lab(f"{g['name']} fungerar bara i Windows", "h"))
+        lay.addWidget(lab(f"{g['why'] + ' – ' if g['why'] else ''}spelet startar inte här. Vill du starta om till Windows? "
+                          f"{g['name']} startar då av sig själv.", "muted"))
+        never = QCheckBox("Fråga inte igen för det här spelet")
+        lay.addWidget(never)
+        lay.addWidget(err)
+        row = QHBoxLayout()
+        go = QPushButton("Starta om till Windows")
+        go.setObjectName("primary")
+        go.clicked.connect(lambda: busy_reboot(go, appid, g["name"]))
+        no = QPushButton("Inte nu")
+        no.clicked.connect(lambda: (never.isChecked() and set_ignored(appid), app.quit()))
+        row.addWidget(go)
+        row.addWidget(no)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addWidget(lab("Spara gärna det du håller på med först.", "muted"))
+        win.show()
+        return app.exec()
+
+    # huvudfönstret
+    win.resize(680, 780)
+    lay.addWidget(lab("Spela Windows-spel med ett klick", "h"))
+    ok, info = status()
+    st = lab(("✔ Windows hittas i datorns UEFI – omstarten går direkt dit, du behöver inte välja i startmenyn."
+              if ok else "⚠ " + (info or "Hittar inte Windows")), "muted")
+    lay.addWidget(st)
+    lay.addWidget(err)
+
+    known, inst = games(), installed()
+    mine = [(a, known[a]) for a in known if a in inst]
+    others = [(a, known[a]) for a in known if a not in inst]
+    card = QFrame()
+    card.setObjectName("card")
+    cl = QVBoxLayout(card)
+    cl.setContentsMargins(16, 14, 16, 14)
+    cl.addWidget(lab("DINA WINDOWS-SPEL", "lbl", False))
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    inner = QWidget()
+    inner.setObjectName("inner")
+    il = QVBoxLayout(inner)
+    il.setContentsMargins(0, 4, 0, 4)
+    il.setSpacing(6)
+
+    def game_row(aid, g, installed_here):
+        r = QHBoxLayout()
+        txt = QVBoxLayout()
+        txt.addWidget(lab(g["name"], wrap=False))
+        txt.addWidget(lab(g["why"] + ("" if installed_here else " · inte installerat här"), "muted"))
+        r.addLayout(txt, 1)
+        b = QPushButton("Spela i Windows")
+        b.setObjectName("primary" if installed_here else "")
+        b.setEnabled(ok)
+        b.clicked.connect(lambda _=False, a=aid, n=g["name"], btn=b: busy_reboot(btn, a, n))
+        r.addWidget(b)
+        w = QWidget()
+        w.setObjectName("row")
+        w.setLayout(r)
+        il.addWidget(w)
+
+    for a, g in mine:
+        game_row(a, g, True)
+    if not mine:
+        il.addWidget(lab("Inga av de kända Windows-spelen är installerade i Steam här. Alla visas nedanför – "
+                         "spelet behöver bara finnas i Windows.", "muted"))
+    for a, g in others:
+        game_row(a, g, False)
+    il.addStretch(1)
+    area.setWidget(inner)
+    cl.addWidget(area, 1)
+    add = QHBoxLayout()
+    aid_in = QLineEdit()
+    aid_in.setPlaceholderText("Lägg till eget spel: Steam AppID (t.ex. 1085660)")
+    add_b = QPushButton("Lägg till")
+
+    def add_game():
+        a = aid_in.text().strip()
+        if not a.isdigit():
+            err.setText("⚠ AppID är siffrorna i spelets Steam-adress.")
+            return
+        d = load_json(USER_LIST, {"games": []})
+        d.setdefault("games", []).append({"appid": a, "name": inst.get(a, f"Steam-spel {a}"), "why": "Tillagt av dig"})
+        os.makedirs(os.path.dirname(USER_LIST), exist_ok=True)
+        json.dump(d, open(USER_LIST, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        err.setText(f"✔ Tillagd – öppna fönstret igen för att se den.")
+        aid_in.clear()
+    add_b.clicked.connect(add_game)
+    add.addWidget(aid_in, 1)
+    add.addWidget(add_b)
+    cl.addLayout(add)
+    lay.addWidget(card, 1)
+
+    plain = QPushButton("Starta om till Windows (utan spel)")
+    plain.setEnabled(ok)
+    plain.clicked.connect(lambda: busy_reboot(plain, None, ""))
+    lay.addWidget(plain)
+
+    wcard = QFrame()
+    wcard.setObjectName("card")
+    wl = QVBoxLayout(wcard)
+    wl.setContentsMargins(16, 14, 16, 14)
+    wl.addWidget(lab("EN GÅNG I WINDOWS", "lbl", False))
+    wl.addWidget(lab("För att spelet ska starta av sig själv – och för en ikon som tar dig tillbaka hit – installerar du "
+                     "XHU Brygga i Windows: ladda ner mappen <b>windows</b> från GitHub och dubbelklicka på "
+                     "<b>Installera XHU Brygga.cmd</b>.", "muted"))
+    link = QPushButton("Öppna nedladdningen")
+    link.clicked.connect(lambda: subprocess.Popen(["xdg-open", WIN_URL]))
+    wl.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
+    lay.addWidget(wcard)
+    win.show()
+    return app.exec()
+
+
+def main():
+    a = sys.argv[1:]
+    cmd = a[0] if a else ""
+    if cmd == "check":
+        sys.exit(0 if len(a) > 1 and a[1] in games() and a[1] not in ignored() else 1)
+    if cmd == "status":
+        ok, info = status()
+        print(info)
+        sys.exit(0 if ok else 1)
+    if cmd == "list":
+        inst = installed()
+        for aid, g in games().items():
+            print(f"{aid}\t{g['name']}\t{'installerat' if aid in inst else '-'}")
+        return
+    if cmd == "reboot":
+        aid = a[1] if len(a) > 1 and a[1].isdigit() else None
+        ok, msg = reboot(aid, games().get(aid, {}).get("name", "") if aid else "")
+        print(msg)
+        sys.exit(0 if ok else 1)
+    if cmd == "ask":
+        sys.exit(gui("ask", a[1] if len(a) > 1 else "", a[2] if len(a) > 2 else ""))
+    sys.exit(gui())
+
+
+if __name__ == "__main__":
+    main()

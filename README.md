@@ -251,3 +251,11 @@ När du streamar och stänger ett spel fortsätter streamen i 10 minuter, så at
 - Väntetiden ställer du in under xhu Media → Inspelning och streaming: 0 minuter, 5 minuter, 10 minuter, 20 minuter eller 1 timme.
 - **Avsluta direkt:** tryck Meta+Alt+O och välj **■ Avsluta stream**.
 - Medan du byter spel ser tittarna en "Snart tillbaka"-skärm med xhu-loggan i stället för ditt skrivbord. På den skärmen väljer du nästa spel. Den går att stänga av i inställningarna.
+
+## Windows-bryggan
+Vissa spel har anti-cheat som stänger ute Linux, till exempel Destiny 2, Apex, PUBG, Rainbow Six, Call of Duty, GTA Online, Rust och EA-spel. Med Windows-bryggan spelar du dem med ett klick.
+- **Portal → Hantera xhu → Windows-bryggan** visar dina Windows-spel. Med **Spela i Windows** startar datorn om direkt till Windows, utan att du behöver välja i startmenyn, och spelet startar av sig själv.
+- Startar du ett sådant spel i Steam frågar spelvakten om du vill starta om till Windows.
+- **I Windows, en gång:** ladda ner mappen `windows/` och dubbelklicka på **Installera XHU Brygga.cmd**. Då startar spelet av sig självt, och ikonen **Starta om till xhu gaming OS** hamnar på skrivbordet.
+- Egna spel lägger du till med Steam-AppID i fönstret, eller i `~/.config/xhu/windows-games.json`.
+- Så fungerar det: UEFI:s *BootNext* gör att Windows startar en enda gång, och en liten lapp på EFI-partitionen talar om vilket spel som ska startas. Endast `steam://rungameid/<nummer>` godkänns.

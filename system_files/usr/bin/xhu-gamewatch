@@ -223,6 +223,14 @@ chat_priority() {
 game_started() {
   local id="$1" name="$2"
   log "Spel startat: $name ($id)"
+  # Windows-bryggan: spel som bara fungerar i Windows (anti-cheat) – fråga om omstart
+  case "$id" in
+    steam-[0-9]*)
+      if command -v xhu-windows >/dev/null && xhu-windows check "${id#steam-}"; then
+        log "$name fungerar bara i Windows – frågar om omstart"
+        setsid xhu-windows ask "${id#steam-}" "$name" >/dev/null 2>&1 &
+      fi ;;
+  esac
   echo "$name" > "$STATE_DIR/game"
   echo "$id" > "$STATE_DIR/game.id"
   rm -f "$STATE_DIR/ai-was-on"

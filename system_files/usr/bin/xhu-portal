@@ -89,6 +89,8 @@ XHU_MANAGE = [
     ("Stäng av AI", "Frigör grafikkort och minne.", "/usr/bin/xhu-ai-stop"),
     ("Visa spelvaktens logg", "Se när spel har startats och vad som spelats in.", "@term journalctl --user -u xhu-gamewatch -n 80 --no-pager"),
     ("Gå tillbaka till förra versionen", "Startar förra versionen av systemet vid nästa omstart, om en uppdatering strulat.", "@term sudo bootc rollback && echo && echo 'Klart – starta om datorn.'"),
+    ("Windows-bryggan", "Spela Destiny 2 och andra Windows-spel med ett klick – datorn startar om till Windows och startar spelet.", "/usr/bin/xhu-windows"),
+    ("Starta om till Windows", "Startar om direkt till Windows, utan att du behöver välja i startmenyn.", "/usr/bin/xhu-windows reboot"),
     ("Starta om till UEFI/BIOS", "Startar om direkt till datorns UEFI-inställningar.", "systemctl reboot --firmware-setup"),
 ]
 

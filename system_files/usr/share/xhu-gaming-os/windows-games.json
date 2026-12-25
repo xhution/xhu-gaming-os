@@ -1,0 +1,75 @@
+{
+  "_info": "Spel vars anti-cheat inte släpper in Linux. Lägg till egna i ~/.config/xhu/windows-games.json med samma format.",
+  "games": [
+    {
+      "appid": "1085660",
+      "name": "Destiny 2",
+      "why": "BattlEye blockerar Linux"
+    },
+    {
+      "appid": "1172470",
+      "name": "Apex Legends",
+      "why": "Easy Anti-Cheat blockerar Linux sedan 2024"
+    },
+    {
+      "appid": "578080",
+      "name": "PUBG: BATTLEGROUNDS",
+      "why": "BattlEye blockerar Linux"
+    },
+    {
+      "appid": "359550",
+      "name": "Rainbow Six Siege",
+      "why": "BattlEye blockerar Linux"
+    },
+    {
+      "appid": "1938090",
+      "name": "Call of Duty",
+      "why": "Ricochet stöder inte Linux"
+    },
+    {
+      "appid": "271590",
+      "name": "GTA V (Online)",
+      "why": "BattlEye blockerar GTA Online på Linux"
+    },
+    {
+      "appid": "3240220",
+      "name": "GTA V Enhanced (Online)",
+      "why": "BattlEye blockerar GTA Online på Linux"
+    },
+    {
+      "appid": "252490",
+      "name": "Rust",
+      "why": "Easy Anti-Cheat blockerar Linux"
+    },
+    {
+      "appid": "1517290",
+      "name": "Battlefield 2042",
+      "why": "EA Javelin stöder inte Linux"
+    },
+    {
+      "appid": "2807960",
+      "name": "Battlefield 6",
+      "why": "EA Javelin stöder inte Linux"
+    },
+    {
+      "appid": "2195250",
+      "name": "EA SPORTS FC 25",
+      "why": "EA Javelin stöder inte Linux"
+    },
+    {
+      "appid": "2669320",
+      "name": "EA SPORTS FC 26",
+      "why": "EA Javelin stöder inte Linux"
+    },
+    {
+      "appid": "1665460",
+      "name": "eFootball",
+      "why": "Anti-cheat blockerar Linux"
+    },
+    {
+      "appid": "1203220",
+      "name": "NARAKA: BLADEPOINT",
+      "why": "Anti-cheat blockerar Linux"
+    }
+  ]
+}

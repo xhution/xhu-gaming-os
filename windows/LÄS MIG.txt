@@ -1,0 +1,9 @@
+﻿XHU BRYGGA – Windows-halvan av xhu gaming OS
+
+1. Dubbelklicka på "Installera XHU Brygga.cmd" och svara Ja när Windows frågar.
+2. Klart. Nu händer två saker:
+   - Väljer du "Spela i Windows" i xhu gaming OS startar datorn om hit och spelet startar av sig själv.
+   - På skrivbordet finns "Starta om till xhu gaming OS" som tar dig tillbaka direkt.
+
+Ta bort: dubbelklicka på "Ta bort XHU Brygga.cmd".
+Logg: C:\ProgramData\XHU\Brygga\brygga.log

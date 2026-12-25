@@ -1,0 +1,57 @@
+#!/bin/bash
+# xhu Windows-bryggan: gör att NÄSTA omstart går direkt till Windows (BootNext i UEFI)
+# och lämnar en lapp på EFI-partitionen med spelet som ska startas där.
+# Körs som root via pkexec. Gör inget annat än det – startar inte om själv.
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin
+URL="" NAME="" DRY="${XHU_WINDOWS_DRY:-0}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --launch) URL="${2:-}"; NAME="${3:-}"; shift 3 || shift $# ;;
+    --status) MODE=status; shift ;;
+    *) echo "Okänt argument" >&2; exit 2 ;;
+  esac
+done
+MODE="${MODE:-next}"
+# bara Steam-spel via steam://rungameid/<nummer>, och ett rimligt namn
+if [ -n "$URL" ] && ! [[ "$URL" =~ ^steam://rungameid/[0-9]{1,10}$ ]]; then echo "Ogiltig spel-länk" >&2; exit 2; fi
+NAME="$(printf '%s' "$NAME" | tr -cd '[:alnum:] :._()&+-' | cut -c1-80)"
+
+EFIBOOT="${XHU_EFIBOOTMGR:-efibootmgr}"
+command -v "$EFIBOOT" >/dev/null || { echo "efibootmgr saknas" >&2; exit 3; }
+entry="$("$EFIBOOT" 2>/dev/null | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\*\? \+Windows Boot Manager.*/\1/p' | head -1)"
+if [ -z "$entry" ]; then echo "Hittar ingen 'Windows Boot Manager' i UEFI – är Windows installerat på den här datorn?" >&2; exit 4; fi
+if [ "$MODE" = status ]; then echo "windows=$entry"; exit 0; fi
+
+# hitta EFI-partitionen som har Windows startfiler
+ESP="" MNT=""
+for m in /boot/efi /efi /boot; do
+  [ -d "$m/EFI/Microsoft/Boot" ] && { ESP="$m"; break; }
+done
+if [ -z "$ESP" ]; then
+  MNT="$(mktemp -d /run/xhu-esp.XXXXXX)"
+  while read -r dev ptype; do
+    [ "${ptype,,}" = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ] || continue
+    if mount -o rw,umask=0077 "$dev" "$MNT" 2>/dev/null; then
+      if [ -d "$MNT/EFI/Microsoft/Boot" ]; then ESP="$MNT"; break; fi
+      umount "$MNT"
+    fi
+  done < <(lsblk -rno PATH,PARTTYPE)
+fi
+cleanup() { if [ -n "$MNT" ]; then mountpoint -q "$MNT" && umount "$MNT"; rmdir "$MNT" 2>/dev/null || true; fi; }
+trap cleanup EXIT
+
+if [ -n "$ESP" ]; then
+  mkdir -p "$ESP/xhu"
+  if [ -n "$URL" ]; then
+    printf '{"game":"%s","url":"%s","at":%s}\n' "$NAME" "$URL" "$(date +%s)" > "$ESP/xhu/launch.json"
+  else
+    rm -f "$ESP/xhu/launch.json"
+  fi
+  sync
+elif [ -n "$URL" ]; then
+  echo "VARNING: hittade inte EFI-partitionen – Windows startar men spelet måste startas för hand" >&2
+fi
+
+if [ "$DRY" = 1 ]; then echo "dry: skulle sätta BootNext=$entry"; else "$EFIBOOT" -q -n "$entry"; fi
+echo "ok windows=$entry esp=${ESP:-ingen}"
