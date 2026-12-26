@@ -12,21 +12,29 @@ install_theme() {
   local base="$HOME/.var/app/$APP/config/vesktop"
   mkdir -p "$base/themes" "$base/settings"
   cp -f /usr/share/xhu-gaming-os/vesktop/xhu.theme.css "$base/themes/xhu.theme.css"
+  cp -f /usr/share/xhu-gaming-os/vesktop/splash.png "$base/xhu-splash.png"
   # slå på temat första gången – rör aldrig dina egna inställningar efter det
-  if [ ! -f "$STATE/vesktop-theme-v1" ]; then
-    python3 - "$base/settings/settings.json" <<'PY'
+  # v2: nya temat med loggan, och startbilden i xhu-färger (en gång)
+  if [ ! -f "$STATE/vesktop-theme-v2" ]; then
+    python3 - "$base/settings/settings.json" "$base/settings.json" "$base/xhu-splash.png" <<'PY'
 import json, sys
-p = sys.argv[1]
-try:
-    s = json.load(open(p))
-except Exception:
-    s = {}
+def load(p):
+    try:
+        return json.load(open(p))
+    except Exception:
+        return {}
+vc, ve, splash = sys.argv[1], sys.argv[2], sys.argv[3]
+s = load(vc)
 themes = s.setdefault("enabledThemes", [])
 if "xhu.theme.css" not in themes:
     themes.append("xhu.theme.css")
-json.dump(s, open(p, "w"), indent=2)
+json.dump(s, open(vc, "w"), indent=2)
+v = load(ve)
+v.update({"splashTheming": True, "splashColor": "#BFFF00", "splashBackground": "#0a0a0a",
+          "splashAnimationPath": splash})
+json.dump(v, open(ve, "w"), indent=2)
 PY
-    touch "$STATE/vesktop-theme-v1"
+    touch "$STATE/vesktop-theme-v1" "$STATE/vesktop-theme-v2"
   fi
 }
 

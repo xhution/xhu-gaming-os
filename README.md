@@ -203,7 +203,7 @@ Varje push till `main` bygger en ny version. Något som gick sönder? Välj för
 ## Discord (Vesktop)
 xhu gaming OS levereras med **Vesktop**, en Discord-app som är lättare än den officiella och som fungerar bättre på Linux (skärmdelning med ljud, Wayland).
 - På datorer som redan har xhu installerat hämtas Vesktop automatiskt vid nästa inloggning.
-- Vesktop får temat **xhu gaming** (svart och lime) första gången. Du kan stänga av det under Vencord → Themes.
+- Vesktop får temat **xhu gaming** (svart och lime, med xhu-loggan på hem-knappen, i titelraden och svagt i chatten) och en startbild i xhu-färger. Du kan stänga av temat under Vencord → Themes.
 - **Medan du spelar** får Discord mindre CPU- och diskprioritet, så att spelet får datorkraften. Röst fungerar som vanligt. Stäng av det med `XHU_CHAT_LOWPRIO=no` i `~/.config/xhu/capture.conf`.
 
 ## xhu Overlay (Meta+Alt+O)
@@ -286,3 +286,7 @@ Portal → **xhu Diskar** (eller sök "Diskar" i menyn) visar alla diskar och hu
 - **Lägg till i Steam** skapar `SteamLibrary` på disken och lägger in den i Steam. Steam måste vara stängt.
 
 Systemdisken, Windows och startpartitionerna går aldrig att formatera, och den kontrollen görs igen av root-delen.
+
+
+## Shaders sparas
+NVIDIA får spara upp till 12 GB shaders och rensar dem aldrig (`/usr/lib/environment.d/60-xhu-shadercache.conf`). Spel som CS2 behöver då inte bygga om dem vid varje start, bara när spelet eller drivrutinen uppdateras.
