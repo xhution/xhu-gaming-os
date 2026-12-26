@@ -1,0 +1,230 @@
+#!/usr/bin/python3 -I
+"""xhu Diskar – root-delen. Körs via pkexec av /usr/bin/xhu-disks.
+
+  format  <enhet> <namn>          gör om en partition till ext4 (RADERAR den)
+  mount   <uuid> <namn>           montera vid start på /var/mnt/<namn> (med nofail)
+  unmount <namn>                  sluta montera /var/mnt/<namn> vid start
+  cleanup                         ta bort gamla systemversioner (rpm-ostree cleanup)
+
+Allt kontrolleras här igen: systemdisken, Windows och startpartitioner går aldrig att formatera.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+FSTAB = os.environ.get("XHU_FSTAB", "/etc/fstab")
+MNT = os.environ.get("XHU_MNT", "/var/mnt")
+DRY = os.environ.get("XHU_DISKS_DRY") == "1"
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
+UUID_RE = re.compile(r"^[0-9A-Za-z-]{2,40}$")
+OK_FS = {"ext4", "btrfs", "xfs", "f2fs", "ntfs", "ntfs3", "exfat", "vfat"}
+SYSTEM_MOUNTS = {"/", "/sysroot", "/boot", "/boot/efi", "/efi", "/var", "/var/home", "/home", "/usr", "/etc", "/var/roothome"}
+PROTECT_PT = {"c12a7328-f81f-11d2-ba4b-00a0c93ec93b",   # EFI
+              "e3c9e316-0b5c-4db8-817d-f92df00215ae",   # Microsoft reserverad
+              "de94bba4-06d1-4d40-a16a-bfd50179d6ac",   # Windows återställning
+              "21686148-6449-6e6f-744e-656564454649",   # BIOS boot
+              "bc13c2ff-59e6-4262-a352-b275fd6f7172"}   # XBOOTLDR
+
+
+def die(msg, code=1):
+    print("FEL: " + msg, flush=True)
+    sys.exit(code)
+
+
+def run(cmd, **kw):
+    if DRY:
+        print("DRY: " + " ".join(cmd), flush=True)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def lsblk():
+    src = os.environ.get("XHU_DISKS_LSBLK")
+    if src:
+        return json.load(open(src))
+    out = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,FSTYPE,LABEL,UUID,PARTTYPE,MOUNTPOINTS,PKNAME"],
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def flat(devs, parent=None):
+    for d in devs or []:
+        d["_parent"] = parent
+        yield d
+        yield from flat(d.get("children"), d)
+
+
+def disk_of(d):
+    while d.get("_parent") is not None:
+        d = d["_parent"]
+    return d
+
+
+def protected_reason(part, all_devs):
+    """Varför en partition inte får formateras (None = får formateras)."""
+    if part.get("type") != "part":
+        return "Bara partitioner kan göras om."
+    mps = {m for m in (part.get("mountpoints") or []) if m}
+    if mps & SYSTEM_MOUNTS:
+        return "Det här är systemdisken för xhu gaming OS."
+    if (part.get("parttype") or "").lower() in PROTECT_PT:
+        return "Det här är en start- eller systempartition."
+    if (part.get("fstype") or "") in ("crypto_LUKS", "BitLocker", "swap", "LVM2_member"):
+        return "Krypterad eller system-partition."
+    # samma disk som systemet: rör inte xhu:s egna partitioner
+    sysdisk = None
+    for d in all_devs:
+        if set(d.get("mountpoints") or []) & {"/", "/sysroot"}:
+            sysdisk = disk_of(d).get("path")
+    if sysdisk and disk_of(part).get("path") == sysdisk and (part.get("fstype") or "") in ("btrfs", "ext4", "xfs") \
+            and not (part.get("label") or "").strip():
+        return "Den här partitionen ligger på systemdisken och kan höra till xhu gaming OS."
+    # Windows-systemet själv
+    if "windows" in (part.get("label") or "").lower():
+        return "Här ligger Windows. Den går inte att göra om."
+    if (part.get("fstype") or "") == "ntfs" and looks_like_windows(part):
+        return "Här ligger Windows. Den går inte att göra om."
+    return None
+
+
+def looks_like_windows(part):
+    for m in part.get("mountpoints") or []:
+        if m and os.path.isdir(os.path.join(m, "Windows", "System32")):
+            return True
+    if DRY or not part.get("path") or os.geteuid() != 0:
+        return False
+    with tempfile.TemporaryDirectory() as t:
+        r = subprocess.run(["mount", "-o", "ro", part["path"], t], capture_output=True)
+        if r.returncode != 0:
+            return False
+        try:
+            return os.path.isdir(os.path.join(t, "Windows", "System32"))
+        finally:
+            subprocess.run(["umount", t], capture_output=True)
+
+
+def find(all_devs, path):
+    for d in all_devs:
+        if d.get("path") == path:
+            return d
+    die("Hittar inte enheten.")
+
+
+def fstab_lines():
+    try:
+        return open(FSTAB).read().splitlines()
+    except OSError:
+        return []
+
+
+def write_fstab(lines):
+    tmp = FSTAB + ".xhu-tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(lines).rstrip("\n") + "\n")
+    os.replace(tmp, FSTAB)
+
+
+def mount_opts(fs, uid):
+    if fs in ("ntfs", "ntfs3"):
+        return "ntfs3", f"uid={uid},gid={uid},umask=022,windows_names,nofail,x-systemd.device-timeout=5s"
+    if fs == "exfat":
+        return "exfat", f"uid={uid},gid={uid},umask=022,nofail,x-systemd.device-timeout=5s"
+    if fs == "vfat":
+        return "vfat", f"uid={uid},gid={uid},umask=022,nofail,x-systemd.device-timeout=5s"
+    return fs, "defaults,noatime,nofail,x-systemd.device-timeout=5s"
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        die(__doc__)
+    uid = int(os.environ.get("PKEXEC_UID", os.environ.get("XHU_UID", "1000")))
+    cmd = a[0]
+
+    if cmd == "format":
+        if len(a) != 3 or not NAME_RE.match(a[2]) or not a[1].startswith("/dev/"):
+            die("Fel argument.")
+        all_devs = list(flat(lsblk().get("blockdevices")))
+        part = find(all_devs, a[1])
+        why = protected_reason(part, all_devs)
+        if why:
+            die(why)
+        for m in part.get("mountpoints") or []:
+            if m:
+                r = run(["umount", m])
+                if r.returncode != 0:
+                    die(f"Kunde inte koppla från {m} – stäng program som använder disken (Steam, filhanteraren) och försök igen.")
+        print("Gör om disken till ext4 …", flush=True)
+        r = run(["mkfs.ext4", "-F", "-L", a[2], a[1]])
+        if r.returncode != 0:
+            die("Formateringen misslyckades: " + (r.stderr or "").strip()[-300:])
+        uuid = "TEST-UUID" if DRY else subprocess.run(["blkid", "-s", "UUID", "-o", "value", a[1]], capture_output=True, text=True).stdout.strip()
+        print(f"UUID={uuid}", flush=True)
+        a = ["mount", uuid, a[2], "ext4"]
+        cmd = "mount"
+
+    if cmd == "mount":
+        if len(a) < 3 or not UUID_RE.match(a[1]) or not NAME_RE.match(a[2]):
+            die("Fel argument.")
+        uuid, name = a[1], a[2]
+        fs = a[3] if len(a) > 3 else None
+        if not fs:
+            all_devs = list(flat(lsblk().get("blockdevices")))
+            dev = next((d for d in all_devs if (d.get("uuid") or "").lower() == uuid.lower()), None)
+            if not dev:
+                die("Hittar inte disken – är den ansluten?")
+            if set(dev.get("mountpoints") or []) & SYSTEM_MOUNTS:
+                die("Systemdisken monteras redan av systemet.")
+            fs = dev.get("fstype") or ""
+        if fs not in OK_FS:
+            die(f"Kan inte montera filsystemet {fs or 'okänt'}.")
+        fstype, opts = mount_opts(fs, uid)
+        target = os.path.join(MNT, name)
+        lines = [l for l in fstab_lines() if f"UUID={uuid}" not in l and not re.search(rf"\s{re.escape(target)}\s", l)]
+        lines.append(f"UUID={uuid}  {target}  {fstype}  {opts}  0  {2 if fstype in ('ext4', 'xfs', 'btrfs', 'f2fs') else 0}  # xhu-diskar")
+        os.makedirs(target, exist_ok=True)
+        write_fstab(lines)
+        run(["systemctl", "daemon-reload"])
+        # kopplas den in automatiskt någon annanstans (flyttbar disk) – koppla från först
+        if not DRY:
+            src = subprocess.run(["findmnt", "-rno", "TARGET", f"UUID={uuid}"], capture_output=True, text=True).stdout.split()
+            for m in src:
+                if m != target:
+                    subprocess.run(["umount", m], capture_output=True)
+        r = run(["mount", target])
+        if r.returncode != 0:
+            die("Kunde inte montera: " + (r.stderr or "").strip()[-300:])
+        if fstype in ("ext4", "xfs", "btrfs", "f2fs") and not DRY:
+            st = os.stat(target)
+            if st.st_uid == 0:
+                os.chown(target, uid, uid)
+        print(f"OK {target}", flush=True)
+        return
+
+    if cmd == "unmount":
+        if len(a) != 2 or not NAME_RE.match(a[1]):
+            die("Fel argument.")
+        target = os.path.join(MNT, a[1])
+        lines = fstab_lines()
+        keep = [l for l in lines if not (re.search(rf"\s{re.escape(target)}\s", l) and "# xhu-diskar" in l)]
+        if len(keep) == len(lines):
+            die("Den disken monterades inte av xhu Diskar.")
+        run(["umount", target])
+        write_fstab(keep)
+        run(["systemctl", "daemon-reload"])
+        print("OK", flush=True)
+        return
+
+    if cmd == "cleanup":
+        r = run(["rpm-ostree", "cleanup", "-bm"])
+        print("OK" if r.returncode == 0 else "FEL: " + (r.stderr or "")[-300:], flush=True)
+        return
+
+    die("Okänt kommando.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Diskar
+Comment=Mer plats, montera diskar och lägg till dem i Steam
+Exec=/usr/bin/xhu-disks
+Icon=/usr/share/pixmaps/xhu-gaming-os.png
+Terminal=false
+Categories=System;Settings;
+Keywords=disk;usb;montera;mount;steam;plats;format;ext4;

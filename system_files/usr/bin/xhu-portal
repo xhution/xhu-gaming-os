@@ -84,6 +84,7 @@ XHU_WELCOME = [
     ("Öppna Steam", "Ditt spelbibliotek.", "steam"),
 ]
 XHU_MANAGE = [
+    ("xhu Diskar", "Mer plats: gör en disk redo för spel, montera den så den alltid finns, och lägg till den i Steam.", "/usr/bin/xhu-disks"),
     ("Uppdatera systemet", "Öppnar xhu Updater.", "/usr/bin/xhu-updater"),
     ("Starta AI", "Startar den lokala AI:n.", "/usr/bin/xhu-ai-start"),
     ("Stäng av AI", "Frigör grafikkort och minne.", "/usr/bin/xhu-ai-stop"),

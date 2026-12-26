@@ -275,3 +275,14 @@ I guiden för xhu AI väljer du under **Installera i** var modellerna och chatte
 - Windows-diskar (NTFS och exFAT) fungerar inte och stoppas.
 - Byter du plats senare flyttas modellerna dit, så du slipper ladda ner dem igen.
 - Platsen sparas i `~/.config/xhu/ai-dir`.
+
+## xhu Diskar
+
+Portal → **xhu Diskar** (eller sök "Diskar" i menyn) visar alla diskar och hur full systemdisken är.
+
+- **Frigör plats** tar bort oanvända Flatpak-delar, stoppade behållare och gamla systemversioner. AI:n får vara kvar.
+- **Montera vid start** gör att disken alltid finns på `/var/mnt/<namn>` efter omstart. Den monteras med `nofail`, så datorn startar även om en USB-disk inte sitter i.
+- **Gör redo för spel (ext4)** formaterar disken. Steam med Proton fungerar dåligt på NTFS och exFAT. Allt på disken raderas, så du måste skriva diskens namn för att bekräfta.
+- **Lägg till i Steam** skapar `SteamLibrary` på disken och lägger in den i Steam. Steam måste vara stängt.
+
+Systemdisken, Windows och startpartitionerna går aldrig att formatera, och den kontrollen görs igen av root-delen.

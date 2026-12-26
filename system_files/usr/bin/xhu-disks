@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+"""xhu Diskar – mer plats och rätt monterade diskar, utan krångel.
+
+  xhu-disks          fönstret: alla diskar, gör redo för spel, montera vid start, lägg till i Steam
+  xhu-disks clean    frigör plats på systemdisken (körs i en terminal)
+  xhu-disks list     visar diskarna i terminalen
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import uuid as uuidlib
+
+HOME = os.path.expanduser("~")
+HELPER = os.environ.get("XHU_DISKS_HELPER", "/usr/libexec/xhu-disks-helper")
+STEAM_ROOTS = [os.path.join(HOME, ".local/share/Steam"), os.path.join(HOME, ".steam/steam")]
+LIME = "#BFFF00"
+GAME_FS = {"ext4", "btrfs", "xfs", "f2fs"}
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
+
+
+def helper_mod():
+    """Samma skyddsregler som root-delen använder."""
+    loader = importlib.machinery.SourceFileLoader("xhu_disks_helper", HELPER)
+    spec = importlib.util.spec_from_loader("xhu_disks_helper", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def human(n):
+    n = float(n or 0)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            return f"{n:.0f} {u}" if u in ("B", "KB", "MB") else f"{n:.1f} {u}"
+        n /= 1024
+
+
+def fstab_targets():
+    out = {}
+    try:
+        for l in open(os.environ.get("XHU_FSTAB", "/etc/fstab")):
+            m = re.match(r"\s*UUID=(\S+)\s+(\S+)", l)
+            if m and "# xhu-diskar" in l:
+                out[m.group(1).lower()] = m.group(2)
+    except OSError:
+        pass
+    return out
+
+
+def steam_vdf():
+    for r in STEAM_ROOTS:
+        p = os.path.join(os.path.realpath(r), "steamapps/libraryfolders.vdf")
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def steam_libs():
+    p = steam_vdf()
+    if not p:
+        return []
+    try:
+        return [os.path.realpath(x) for x in re.findall(r'"path"\s+"([^"]+)"', open(p, encoding="utf-8", errors="ignore").read())]
+    except OSError:
+        return []
+
+
+def steam_running():
+    return subprocess.run(["pgrep", "-x", "steam"], capture_output=True).returncode == 0
+
+
+def add_steam_library(mount):
+    """Skapar <disk>/SteamLibrary och lägger in den i Steam (bara när Steam är stängt)."""
+    lib = os.path.join(mount, "SteamLibrary")
+    os.makedirs(os.path.join(lib, "steamapps"), exist_ok=True)
+    if os.path.realpath(lib) in steam_libs():
+        return "finns"
+    vdf = steam_vdf()
+    if not vdf:
+        return "ingen-steam"
+    if steam_running():
+        return "steam-igang"
+    text = open(vdf, encoding="utf-8", errors="ignore").read()
+    nums = [int(x) for x in re.findall(r'^\t"(\d+)"\s*$', text, re.M)]
+    i = max(nums) + 1 if nums else 1
+    entry = (f'\t"{i}"\n\t{{\n\t\t"path"\t\t"{lib}"\n\t\t"label"\t\t""\n'
+             f'\t\t"contentid"\t\t"{uuidlib.uuid4().int % 10**19}"\n\t\t"totalsize"\t\t"0"\n'
+             f'\t\t"update_clean_bytes_tally"\t\t"0"\n\t\t"time_last_update_verified"\t\t"0"\n'
+             f'\t\t"apps"\n\t\t{{\n\t\t}}\n\t}}\n')
+    end = text.rstrip().rfind("}")
+    if end < 0:
+        return "trasig"
+    shutil.copy2(vdf, vdf + ".xhu-bak")
+    new = text[:end].rstrip("\n") + "\n" + entry + "}\n"
+    tmp = vdf + ".xhu-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(new)
+    os.replace(tmp, vdf)
+    return "ok"
+
+
+def disks():
+    """Alla partitioner med det fönstret behöver veta."""
+    h = helper_mod()
+    src = os.environ.get("XHU_DISKS_LSBLK")
+    if src:
+        data = json.load(open(src))
+    else:
+        data = json.loads(subprocess.run(
+            ["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,FSTYPE,LABEL,UUID,PARTTYPE,MOUNTPOINTS,FSAVAIL,FSSIZE,RM,HOTPLUG,TRAN,MODEL,PKNAME"],
+            capture_output=True, text=True).stdout or "{}")
+    all_devs = list(h.flat(data.get("blockdevices")))
+    fst, libs, out = fstab_targets(), steam_libs(), []
+    for d in all_devs:
+        if d.get("type") != "part":
+            continue
+        disk = h.disk_of(d)
+        mps = [m for m in (d.get("mountpoints") or []) if m]
+        why = h.protected_reason(d, all_devs)
+        if not why and "windows" in (d.get("label") or "").lower():
+            why = "Här ligger Windows. Den går inte att göra om."
+        perm = fst.get((d.get("uuid") or "").lower())
+        mount = perm if perm and perm in mps else (mps[0] if mps else None)
+        out.append({
+            "path": d.get("path"), "label": d.get("label") or "", "fs": d.get("fstype") or "", "uuid": d.get("uuid") or "",
+            "size": d.get("size") or 0, "avail": d.get("fsavail"), "fssize": d.get("fssize"), "mounts": mps,
+            "mount": mount, "perm": perm, "protected": why, "system": bool(set(mps) & h.SYSTEM_MOUNTS),
+            "usb": bool(disk.get("hotplug") or disk.get("rm") or disk.get("tran") == "usb"),
+            "model": (disk.get("model") or "").strip(),
+            "steam": bool(mount and any(l.startswith(os.path.realpath(mount) + "/") or l == os.path.realpath(mount) for l in libs)),
+        })
+    return out
+
+
+def suggest_name(d):
+    n = re.sub(r"[^A-Za-z0-9_-]", "", (d["label"] or "").replace(" ", "-"))[:16]
+    return n or "spel"
+
+
+def clean():
+    print("\n  xhu Diskar – frigör plats\n")
+    before = shutil.disk_usage(HOME).free
+    steps = [
+        ("Tar bort program-delar som inget program använder", ["flatpak", "uninstall", "--unused", "-y", "--noninteractive"]),
+        ("Tar bort stoppade behållare", ["podman", "container", "prune", "-f"]),
+        ("Tar bort behållar-avbilder som inget använder (AI:n och dina behållare får vara kvar)", ["podman", "image", "prune", "-f"]),
+        ("Tar bort gamla systemversioner och nedladdade uppdateringar (lösenord)", ["pkexec", HELPER, "cleanup"]),
+    ]
+    for text, cmd in steps:
+        print(f"  › {text} …", flush=True)
+        if shutil.which(cmd[0]):
+            subprocess.run(cmd)
+    freed = shutil.disk_usage(HOME).free - before
+    print(f"\n  Klart. Frigjort: {human(max(freed, 0))}. Ledigt nu: {human(shutil.disk_usage(HOME).free)}.")
+    print("  Vill du se vad som tar mest plats? Öppna Filelight.\n")
+
+
+def gui():
+    from PyQt6.QtCore import QProcess, Qt, QTimer
+    from PyQt6.QtGui import QIcon
+    from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+                                 QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+
+    app = QApplication(sys.argv)
+    app.setDesktopFileName("xhu-disks")
+    app.setStyleSheet(f"""
+      QWidget {{ background:#0a0a0a; color:#f2f2f2; font-family:Inter; font-size:14px; }}
+      QLabel#h {{ font-size:20px; font-weight:800; }} QLabel#lbl {{ color:{LIME}; font-size:11px; font-weight:800; letter-spacing:2px; }}
+      QLabel#muted {{ color:#8a8a8a; }} QLabel#warn {{ color:#ffb35c; }} QLabel#err {{ color:#ff7a7a; }}
+      QLabel#chip {{ background:#1d2608; color:{LIME}; border-radius:8px; padding:2px 8px; font-size:12px; font-weight:700; }}
+      QLabel#chipg {{ background:#1d1d1d; color:#aaa; border-radius:8px; padding:2px 8px; font-size:12px; font-weight:700; }}
+      QFrame#card {{ background:#141414; border:1px solid #262626; border-radius:14px; }}
+      QPushButton {{ background:#1b1b1b; border:1px solid #2c2c2c; border-radius:10px; padding:8px 14px; font-weight:700; }}
+      QPushButton:hover {{ border-color:{LIME}; }}
+      QPushButton#primary {{ background:{LIME}; color:#000; border:0; }}
+      QPushButton#primary:disabled {{ background:#3a4a10; color:#222; }}
+      QPushButton#danger {{ background:#2a1212; border-color:#5a2020; color:#ffb3b3; }}
+      QPushButton#danger:disabled {{ background:#1a1212; color:#555; }}
+      QLineEdit {{ background:#0f0f0f; border:1px solid #2c2c2c; border-radius:10px; padding:8px 10px; }}
+      QProgressBar {{ background:#1b1b1b; border:0; border-radius:5px; height:10px; text-align:center; color:transparent; }}
+      QProgressBar::chunk {{ background:{LIME}; border-radius:5px; }}
+      QProgressBar#full::chunk {{ background:#ff5c5c; }}
+      QLabel {{ background:transparent; }}
+      QScrollArea, QScrollArea > QWidget > QWidget {{ border:0; background:transparent; }}
+      QWidget#inner, QWidget#row {{ background:transparent; }}
+      QScrollBar:vertical {{ background:#141414; width:8px; margin:0; }} QScrollBar::handle:vertical {{ background:#333; border-radius:4px; min-height:30px; }}
+      QScrollBar::add-line, QScrollBar::sub-line {{ height:0; }}
+    """)
+
+    def lab(t, obj=None):
+        l = QLabel(t)
+        if obj:
+            l.setObjectName(obj)
+        l.setWordWrap(True)
+        return l
+
+    def bar(used, total):
+        b = QProgressBar()
+        b.setRange(0, 1000)
+        b.setValue(int(1000 * used / total) if total else 0)
+        if total and used / total > 0.9:
+            b.setObjectName("full")
+        b.setFixedHeight(10)
+        return b
+
+    w = QWidget()
+    w.setWindowTitle("xhu Diskar")
+    if os.path.exists("/usr/share/pixmaps/xhu-gaming-os.png"):
+        w.setWindowIcon(QIcon("/usr/share/pixmaps/xhu-gaming-os.png"))
+    w.resize(760, 820)
+    outer = QVBoxLayout(w)
+    outer.setContentsMargins(22, 20, 22, 20)
+    outer.addWidget(lab("XHU DISKAR", "lbl"))
+    outer.addWidget(lab("Mer plats och rätt monterade diskar", "h"))
+    status = lab("", "muted")
+    outer.addWidget(status)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    inner = QWidget()
+    inner.setObjectName("inner")
+    col = QVBoxLayout(inner)
+    col.setContentsMargins(0, 8, 0, 0)
+    col.setSpacing(12)
+    scroll.setWidget(inner)
+    outer.addWidget(scroll, 1)
+    procs = []
+
+    def say(t, obj="muted"):
+        status.setObjectName(obj)
+        status.setStyleSheet("")
+        status.setText(t)
+        status.style().unpolish(status)
+        status.style().polish(status)
+
+    def run_helper(args, done_text, after=None):
+        p = QProcess(w)
+        procs.append(p)
+        out = []
+        p.readyReadStandardOutput.connect(lambda: out.append(bytes(p.readAllStandardOutput()).decode(errors="ignore")))
+
+        def fin(code, _st):
+            txt = "".join(out)
+            if code == 0:
+                say(done_text)
+                if after:
+                    after(txt)
+            elif code in (126, 127):
+                say("Avbrutet – inget ändrades.", "warn")
+            else:
+                m = re.search(r"FEL: (.*)", txt)
+                say(m.group(1) if m else "Något gick fel.", "err")
+            QTimer.singleShot(300, refresh)
+        p.finished.connect(fin)
+        p.start("pkexec", [HELPER] + args)
+
+    def do_mount(d):
+        name = d["perm"].rsplit("/", 1)[-1] if d["perm"] else suggest_name(d)
+        say("Monterar …")
+        run_helper(["mount", d["uuid"], name], f"Klart – disken finns nu alltid på /var/mnt/{name}, även efter omstart.")
+
+    def do_unmount(d):
+        run_helper(["unmount", d["perm"].rsplit("/", 1)[-1]], "Disken monteras inte längre vid start.")
+
+    def do_steam(d):
+        r = add_steam_library(d["mount"])
+        msgs = {"ok": "Klart – disken finns nu i Steam. Välj den när du installerar ett spel.",
+                "finns": "Disken finns redan i Steam.",
+                "ingen-steam": "Starta Steam en gång först, och försök sedan igen.",
+                "trasig": "Kunde inte läsa Steams lista – lägg till disken i Steam: Inställningar → Lagring.",
+                "steam-igang": "Stäng Steam först (Steam → Avsluta), och tryck sedan igen. Steam skriver över listan medan det är igång."}
+        say(msgs[r], "muted" if r in ("ok", "finns") else "warn")
+        refresh()
+
+    def do_format(d):
+        dlg = QDialog(w)
+        dlg.setWindowTitle("Gör redo för spel")
+        dlg.setMinimumWidth(520)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(22, 20, 22, 20)
+        v.setSpacing(10)
+        v.addWidget(lab("RADERAR ALLT PÅ DISKEN", "lbl"))
+        who = d["label"] or d["path"]
+        v.addWidget(lab(f"Disken <b>{who}</b> ({human(d['size'])}, {d['fs'] or 'tom'}) görs om till ext4, "
+                        "som Steam och Proton fungerar bäst med. <b>Allt som ligger på den försvinner.</b>"))
+        if d["fs"] in ("ntfs", "ntfs3", "exfat", "vfat") and d["avail"] is not None and d["fssize"]:
+            used = int(d["fssize"]) - int(d["avail"])
+            if used > 50 * 1024 * 1024:
+                v.addWidget(lab(f"Det ligger {human(used)} på disken nu. Flytta det du vill ha kvar först.", "warn"))
+        v.addWidget(lab("Nytt namn på disken (bokstäver, siffror, - och _):", "muted"))
+        nm = QLineEdit(suggest_name(d))
+        v.addWidget(nm)
+        confirm_word = d["label"] or os.path.basename(d["path"])
+        v.addWidget(lab(f"Skriv <b>{confirm_word}</b> för att bekräfta:", "muted"))
+        conf = QLineEdit()
+        v.addWidget(conf)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton("Avbryt")
+        go = QPushButton("Radera och gör om")
+        go.setObjectName("danger")
+        go.setEnabled(False)
+        row.addWidget(cancel)
+        row.addWidget(go)
+        v.addLayout(row)
+
+        def check():
+            go.setEnabled(conf.text().strip() == confirm_word and bool(NAME_RE.match(nm.text().strip())))
+        conf.textChanged.connect(check)
+        nm.textChanged.connect(check)
+        cancel.clicked.connect(dlg.reject)
+        go.clicked.connect(dlg.accept)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        name = nm.text().strip()
+        say("Gör om disken … (stäng inte fönstret)")
+
+        def after(_txt):
+            target = f"/var/mnt/{name}"
+            if os.path.isdir(target) and steam_vdf():
+                r = add_steam_library(target)
+                extra = {"ok": " Den finns också i Steam nu.",
+                         "steam-igang": " Stäng Steam och tryck på Lägg till i Steam för att få in den där."}.get(r, "")
+            else:
+                extra = ""
+            say(f"Klart – disken heter {name} och finns alltid på {target}.{extra}")
+        run_helper(["format", d["path"], name], "Klart.", after)
+
+    def card(d):
+        c = QFrame()
+        c.setObjectName("card")
+        v = QVBoxLayout(c)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(6)
+        top = QHBoxLayout()
+        title = d["label"] or os.path.basename(d["path"])
+        top.addWidget(lab(f"<b style='font-size:16px'>{title}</b>  <span style='color:#777'>{os.path.basename(d['path'])}"
+                          f"{' · ' + d['model'] if d['model'] else ''}</span>"), 1)
+        chips = []
+        if d["usb"]:
+            chips.append(("USB", "chipg"))
+        chips.append(((d["fs"] or "tom").upper(), "chip" if d["fs"] in GAME_FS else "chipg"))
+        if d["perm"]:
+            chips.append(("Monteras vid start", "chip"))
+        if d["steam"]:
+            chips.append(("Steam", "chip"))
+        for t, o in chips:
+            x = QLabel(t)
+            x.setObjectName(o)
+            top.addWidget(x)
+        v.addLayout(top)
+        if d["fssize"] and d["avail"] is not None:
+            tot, av = int(d["fssize"]), int(d["avail"])
+            v.addWidget(bar(tot - av, tot))
+            v.addWidget(lab(f"{human(av)} ledigt av {human(tot)}" + (f" · {d['mount']}" if d["mount"] else ""), "muted"))
+        else:
+            v.addWidget(lab(f"{human(d['size'])} · inte monterad", "muted"))
+        if d["protected"]:
+            v.addWidget(lab("🔒 " + d["protected"], "muted"))
+        tips = []
+        if d["fs"] in ("ntfs", "ntfs3", "exfat", "vfat") and not d["protected"]:
+            tips.append("Bra för filer, filmer och bilder – men Steam-spel med Proton fungerar dåligt på "
+                        f"{d['fs'].upper()}. Gör om den till ext4 om den ska ha spel.")
+        if d["usb"] and d["fs"] in GAME_FS and not d["system"]:
+            tips.append("USB-sticka? Spelen laddar långsamt. En USB-SSD fungerar bra.")
+        for t in tips:
+            v.addWidget(lab(t, "warn" if "dåligt" in t else "muted"))
+        if d["system"]:
+            return c
+        row = QHBoxLayout()
+        row.addStretch(1)
+        if d["fs"] in GAME_FS and d["perm"] and d["mount"] and not d["steam"]:
+            b = QPushButton("Lägg till i Steam")
+            b.setObjectName("primary")
+            b.clicked.connect(lambda _=False, d=d: do_steam(d))
+            row.addWidget(b)
+        if d["uuid"] and d["fs"] and not d["perm"] and not d["protected"]:
+            b = QPushButton("Montera vid start")
+            b.setObjectName("primary" if d["fs"] in GAME_FS else "")
+            b.setToolTip("Disken finns alltid på /var/mnt/<namn>. Med nofail startar datorn även om disken inte sitter i.")
+            b.clicked.connect(lambda _=False, d=d: do_mount(d))
+            row.addWidget(b)
+        if d["perm"]:
+            b = QPushButton("Sluta montera vid start")
+            b.clicked.connect(lambda _=False, d=d: do_unmount(d))
+            row.addWidget(b)
+        if not d["protected"]:
+            b = QPushButton("Gör redo för spel (ext4)" if d["fs"] not in GAME_FS else "Radera och gör om")
+            b.setObjectName("danger")
+            b.clicked.connect(lambda _=False, d=d: do_format(d))
+            row.addWidget(b)
+        v.addLayout(row)
+        return c
+
+    def space_card():
+        c = QFrame()
+        c.setObjectName("card")
+        v = QVBoxLayout(c)
+        v.setContentsMargins(16, 14, 16, 14)
+        u = shutil.disk_usage(HOME)
+        v.addWidget(lab("SYSTEMDISKEN", "lbl"))
+        v.addWidget(bar(u.used, u.total))
+        v.addWidget(lab(f"{human(u.free)} ledigt av {human(u.total)}" +
+                        ("  –  nästan full!" if u.free / u.total < 0.1 else ""), "warn" if u.free / u.total < 0.1 else "muted"))
+        row = QHBoxLayout()
+        row.addStretch(1)
+        if shutil.which("filelight"):
+            f = QPushButton("Vad tar plats?")
+            f.clicked.connect(lambda: subprocess.Popen(["filelight", HOME], start_new_session=True))
+            row.addWidget(f)
+        b = QPushButton("Frigör plats")
+        b.setObjectName("primary")
+        b.clicked.connect(lambda: subprocess.Popen(
+            ["konsole", "--hold", "-e", sys.executable, os.path.abspath(__file__), "clean"], start_new_session=True))
+        row.addWidget(b)
+        v.addLayout(row)
+        return c
+
+    def refresh():
+        while col.count():
+            it = col.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        col.addWidget(space_card())
+        try:
+            ds = disks()
+        except Exception as e:  # noqa: BLE001
+            col.addWidget(lab(f"Kunde inte läsa diskarna: {e}", "err"))
+            return
+        others = [d for d in ds if not d["system"] and d["fs"] not in ("swap",) and (d["size"] or 0) > 512 * 1024 * 1024]
+        others.sort(key=lambda d: (d["protected"] is not None, not d["usb"], d["label"].lower()))
+        col.addWidget(lab("DINA DISKAR", "lbl"))
+        if not others:
+            col.addWidget(lab("Inga andra diskar hittades. Sätt i en USB-disk så dyker den upp här.", "muted"))
+        for d in others:
+            col.addWidget(card(d))
+        col.addStretch(1)
+
+    foot = QHBoxLayout()
+    foot.addWidget(lab("Sätter du i en ny disk? Tryck Uppdatera.", "muted"), 1)
+    rb = QPushButton("Uppdatera")
+    rb.clicked.connect(refresh)
+    foot.addWidget(rb)
+    outer.addLayout(foot)
+    refresh()
+    w.show()
+    if os.environ.get("XHU_DISKS_SHOT"):
+        QTimer.singleShot(400, lambda: (w.grab().save(os.environ["XHU_DISKS_SHOT"]), app.quit()))
+    return app.exec()
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] == "clean":
+        clean()
+    elif a and a[0] == "list":
+        for d in disks():
+            flag = "SKYDDAD" if d["protected"] else "ok"
+            print(f"{d['path']:<16} {d['label'] or '-':<20} {d['fs'] or '-':<7} {human(d['size']):>9}  {d['perm'] or d['mount'] or '':<22} {flag}")
+    elif a and a[0] in ("-h", "--help"):
+        print(__doc__)
+    else:
+        sys.exit(gui())
+
+
+if __name__ == "__main__":
+    main()
