@@ -463,10 +463,27 @@ def gui():
             subprocess.Popen([sys.argv[0]])
 
     app = QApplication.instance() or QApplication(sys.argv)
+    # bara ett fönster: öppnas det igen visas det som redan är öppet
+    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+    sock = QLocalSocket()
+    sock.connectToServer("xhu-remote-gui")
+    if sock.waitForConnected(300):
+        sock.write(b"show"); sock.flush(); sock.waitForBytesWritten(300)
+        return None
+    QLocalServer.removeServer("xhu-remote-gui")
+    srv = QLocalServer()
+    srv.listen("xhu-remote-gui")
 
     app.setDesktopFileName("xhu-remote")
     w = Win()
     w.show()
+    def bring():
+        c = srv.nextPendingConnection()
+        if c:
+            c.readAll()
+        w.showNormal(); w.raise_(); w.activateWindow()
+    srv.newConnection.connect(bring)
+    w._srv = srv          # håll servern vid liv lika länge som fönstret
     return app, w
 
 
@@ -474,5 +491,8 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["serve"]:
         serve()
     else:
-        app, w = gui()
+        r = gui()
+        if r is None:
+            sys.exit(0)
+        app, w = r
         sys.exit(app.exec())

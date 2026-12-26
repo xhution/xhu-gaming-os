@@ -1,6 +1,6 @@
 #!/bin/bash
 # xhu gaming OS – sätter xhu-färgerna en gång per användare (och igen när temat får en ny version)
-VERSION=11
+VERSION=12
 STATE="$HOME/.config/xhu"
 mkdir -p "$STATE"
 [ -f "$STATE/theme-v$VERSION" ] && exit 0
@@ -33,6 +33,7 @@ if [ -n "$KW" ]; then
   "$KW" --file kglobalshortcutsrc --group services --group xhu-clip-mark.desktop --key _launch "Meta+Alt+K"
   "$KW" --file kglobalshortcutsrc --group services --group xhu-pt-vatten.desktop --key _launch "Meta+Alt+W"
   "$KW" --file kglobalshortcutsrc --group services --group xhu-overlay.desktop --key _launch "Meta+Alt+O"
+  "$KW" --file kglobalshortcutsrc --group services --group xhu-remote.desktop --key _launch "Meta+Alt+M"
   # xhu Overlay ska ligga ovanpå spel och inte synas i aktivitetsfältet
   python3 - <<'PY'
 import configparser, os

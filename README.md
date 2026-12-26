@@ -259,3 +259,12 @@ Vissa spel har anti-cheat som stänger ute Linux, till exempel Destiny 2, Apex, 
 - **I Windows, en gång:** ladda ner mappen `windows/` och dubbelklicka på **Installera XHU Brygga.cmd**. Då startar spelet av sig självt, och ikonen **Starta om till xhu gaming OS** hamnar på skrivbordet.
 - Egna spel lägger du till med Steam-AppID i fönstret, eller i `~/.config/xhu/windows-games.json`.
 - Så fungerar det: UEFI:s *BootNext* gör att Windows startar en enda gång, och en liten lapp på EFI-partitionen talar om vilket spel som ska startas. Endast `steam://rungameid/<nummer>` godkänns.
+
+## Styr datorn med mobilen (xhu Mobil)
+Det finns fyra sätt att öppna QR-koden:
+- knappen **📱 Mobilen** högst upp i Portal
+- snabbkommandot **Meta+Alt+M**
+- knappen **📱 Mobilen** i xhu Overlay (Meta+Alt+O)
+- **xhu Mobil** i startmenyn
+
+Skanna koden med telefonens kamera. Telefonen måste vara på samma Wi-Fi som datorn.

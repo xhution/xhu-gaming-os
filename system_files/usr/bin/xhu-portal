@@ -298,6 +298,14 @@ class Portal(QWidget):
         hl.addWidget(logo)
         hl.addWidget(label("XHU PORTAL", "font-size:16px; font-weight:700; letter-spacing:1px;"))
         hl.addStretch(1)
+        # mobilen: alltid synlig högst upp
+        mob = QPushButton("📱  Mobilen")
+        mob.setToolTip("Styr datorn och hämta klipp från mobilen – visar QR-koden (Meta+Alt+M)")
+        mob.setCursor(Qt.CursorShape.PointingHandCursor)
+        mob.setStyleSheet(f"QPushButton {{ background: {LIME}; color: #0a0a0a; border: none; border-radius: 10px; padding: 8px 16px; font-weight: 800; }}"
+                          "QPushButton:hover { background: #d4ff4d; }")
+        mob.clicked.connect(lambda: subprocess.Popen(["/usr/bin/xhu-remote"], start_new_session=True))
+        hl.addWidget(mob)
         self.auto_btn = QPushButton()
         self.auto_btn.setObjectName("toggle")
         self.auto_btn.setCursor(Qt.CursorShape.PointingHandCursor)
