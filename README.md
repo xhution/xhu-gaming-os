@@ -280,6 +280,8 @@ I guiden för xhu AI väljer du under **Installera i** var modellerna och chatte
 
 Portal → **xhu Diskar** (eller sök "Diskar" i menyn) visar alla diskar och hur full systemdisken är.
 
+- **Var hamnar dina filer:** välj mapp för inspelningar och klipp, skärmdumpar, Bilder, Videor, Musik, Nedladdningar och Dokument – eller "Allt till en disk". Det som redan finns kan flyttas med, och inget skrivs över.
+
 - **Frigör plats** tar bort oanvända Flatpak-delar, stoppade behållare och gamla systemversioner. AI:n får vara kvar.
 - **Montera vid start** gör att disken alltid finns på `/var/mnt/<namn>` efter omstart. Den monteras med `nofail`, så datorn startar även om en USB-disk inte sitter i.
 - **Gör redo för spel (ext4)** formaterar disken. Steam med Proton fungerar dåligt på NTFS och exFAT. Allt på disken raderas, så du måste skriva diskens namn för att bekräfta.

@@ -4,7 +4,9 @@
   xhu-disks          fönstret: alla diskar, gör redo för spel, montera vid start, lägg till i Steam
   xhu-disks clean    frigör plats på systemdisken (körs i en terminal)
   xhu-disks list     visar diskarna i terminalen
+  xhu-disks move FRÅN TILL   flyttar en mapps innehåll (skriver aldrig över något)
 """
+import shlex
 import importlib.machinery
 import importlib.util
 import json
@@ -140,6 +142,117 @@ def disks():
 def suggest_name(d):
     n = re.sub(r"[^A-Za-z0-9_-]", "", (d["label"] or "").replace(" ", "-"))[:16]
     return n or "spel"
+
+
+CAPTURE_CONF = os.path.join(HOME, ".config/xhu/capture.conf")
+XDG_KINDS = [("VIDEOS", "Videor", "Videos"), ("PICTURES", "Bilder", "Pictures"), ("MUSIC", "Musik", "Music"),
+             ("DOWNLOAD", "Nedladdningar", "Downloads"), ("DOCUMENTS", "Dokument", "Documents")]
+
+
+def xdg_dir(kind, fallback):
+    try:
+        d = subprocess.run(["xdg-user-dir", kind], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        d = ""
+    return d if d and d != HOME else os.path.join(HOME, fallback)
+
+
+def read_capture(key):
+    try:
+        for line in open(CAPTURE_CONF, encoding="utf-8"):
+            if line.startswith(key + "="):
+                v = shlex.split(line.split("=", 1)[1])
+                return os.path.expanduser(v[0]) if v else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def write_capture(key, value):
+    os.makedirs(os.path.dirname(CAPTURE_CONF), exist_ok=True)
+    try:
+        lines = open(CAPTURE_CONF, encoding="utf-8").read().splitlines()
+    except OSError:
+        lines = []
+    lines = [l for l in lines if not l.startswith(key + "=")] + [f"{key}={shlex.quote(value)}"]
+    tmp = CAPTURE_CONF + ".xhu-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, CAPTURE_CONF)
+
+
+def kwrite(file, group, key, value):
+    for tool in ("kwriteconfig6", "kwriteconfig5"):
+        if shutil.which(tool):
+            subprocess.run([tool, "--file", file, "--group", group, "--key", key, value])
+            return
+
+
+def kread(file, group, key):
+    for tool in ("kreadconfig6", "kreadconfig5"):
+        if shutil.which(tool):
+            return subprocess.run([tool, "--file", file, "--group", group, "--key", key], capture_output=True, text=True).stdout.strip()
+    return ""
+
+
+def media_places():
+    """(id, namn, beskrivning, nuvarande mapp)"""
+    shots = kread("spectaclerc", "ImageSave", "imageSaveLocation").replace("file://", "") or \
+        os.path.join(xdg_dir("PICTURES", "Pictures"), "Screenshots")
+    out = [("rec", "Inspelningar och klipp", "Spel som spelas in, klipp och montage från xhu.",
+            read_capture("XHU_RECORD_DIR") or os.path.join(xdg_dir("VIDEOS", "Videos"), "xhu")),
+           ("shots", "Skärmdumpar", "Bilder du tar med Print Screen (Spectacle).", shots)]
+    for kind, name, fb in XDG_KINDS:
+        out.append((kind, name, "Standardmappen som program sparar i.", xdg_dir(kind, fb)))
+    return out
+
+
+def set_place(pid, path):
+    os.makedirs(path, exist_ok=True)
+    if pid == "rec":
+        write_capture("XHU_RECORD_DIR", path)
+    elif pid == "shots":
+        kwrite("spectaclerc", "ImageSave", "imageSaveLocation", "file://" + path)
+        kwrite("spectaclerc", "VideoSave", "videoSaveLocation", "file://" + path)
+    else:
+        subprocess.run(["xdg-user-dirs-update", "--set", pid, path])
+
+
+def folder_size(path):
+    total = 0
+    for root, _d, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def move_contents(src, dst):
+    """Flyttar allt i src till dst. Finns något redan med samma namn hoppas det över – inget skrivs över."""
+    src, dst = os.path.realpath(src), os.path.realpath(dst)
+    if src == dst or dst.startswith(src + "/"):
+        print("Den nya mappen ligger i den gamla – inget flyttades.")
+        return
+    os.makedirs(dst, exist_ok=True)
+    moved, skipped = 0, []
+    names = sorted(os.listdir(src)) if os.path.isdir(src) else []
+    for i, n in enumerate(names, 1):
+        a, b = os.path.join(src, n), os.path.join(dst, n)
+        if os.path.lexists(b):
+            skipped.append(n)
+            continue
+        print(f"  [{i}/{len(names)}] {n}", flush=True)
+        try:
+            shutil.move(a, b)
+            moved += 1
+        except OSError as e:
+            print(f"    kunde inte flyttas: {e}")
+            skipped.append(n)
+    print(f"\n  Klart: {moved} flyttade.")
+    if skipped:
+        print("  Fanns redan i nya mappen och ligger kvar i den gamla: " + ", ".join(skipped[:20]))
 
 
 def clean():
@@ -420,12 +533,97 @@ def gui():
         v.addLayout(row)
         return c
 
+    def choose(pid, name, cur):
+        from PyQt6.QtWidgets import QFileDialog
+        start = cur if os.path.isdir(cur) else HOME
+        new = QFileDialog.getExistingDirectory(w, f"Var ska {name.lower()} hamna?", start)
+        if not new or os.path.realpath(new) == os.path.realpath(cur):
+            return
+        apply_place(pid, name, cur, new)
+
+    def apply_place(pid, name, cur, new, ask=True):
+        if new.startswith("/run/media/"):
+            say("Den disken monteras bara när du klickar på den. Tryck Montera vid start på den först, "
+                "annars hittas mappen inte efter omstart.", "warn")
+            return False
+        try:
+            set_place(pid, new)
+        except OSError as e:
+            say(f"Kunde inte använda mappen: {e}", "err")
+            return False
+        has = os.path.isdir(cur) and any(os.scandir(cur))
+        if has and ask:
+            size = folder_size(cur)
+            r = QMessageBox.question(w, "Flytta filerna?",
+                                     f"Det ligger {human(size)} i den gamla mappen för {name.lower()}.\n\n"
+                                     f"Vill du flytta dem till {new}? Inget skrivs över.")
+            if r == QMessageBox.StandardButton.Yes:
+                subprocess.Popen(["konsole", "--hold", "-e", sys.executable, os.path.abspath(__file__), "move", cur, new],
+                                 start_new_session=True)
+        say(f"Klart – {name.lower()} hamnar nu i {new}.")
+        refresh()
+        return True
+
+    def choose_all():
+        from PyQt6.QtWidgets import QFileDialog
+        base = QFileDialog.getExistingDirectory(w, "Välj en disk eller mapp för alla dina filer", "/var/mnt" if os.path.isdir("/var/mnt") else HOME)
+        if not base:
+            return
+        if base.startswith("/run/media/"):
+            say("Den disken monteras bara när du klickar på den. Tryck Montera vid start på den först.", "warn")
+            return
+        plan = {"rec": os.path.join(base, "Videor", "xhu"), "shots": os.path.join(base, "Bilder", "Skärmdumpar")}
+        for kind, name, _fb in XDG_KINDS:
+            plan[kind] = os.path.join(base, name)
+        places = [p for p in media_places() if os.path.realpath(p[3]) != os.path.realpath(plan[p[0]])]
+        total = sum(folder_size(p[3]) for p in places if os.path.isdir(p[3]))
+        r = QMessageBox.question(w, "Allt till samma ställe",
+                                 f"Inspelningar, skärmdumpar, Bilder, Videor, Musik, Nedladdningar och Dokument hamnar i {base}.\n\n"
+                                 f"Vill du också flytta det som redan finns ({human(total)})? Inget skrivs över.",
+                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel)
+        if r == QMessageBox.StandardButton.Cancel:
+            return
+        cmds = []
+        for pid, name, _d, cur in places:
+            set_place(pid, plan[pid])
+            if r == QMessageBox.StandardButton.Yes and os.path.isdir(cur) and any(os.scandir(cur)):
+                cmds.append(f"{shlex.quote(sys.executable)} {shlex.quote(os.path.abspath(__file__))} move {shlex.quote(cur)} {shlex.quote(plan[pid])}")
+        if cmds:
+            subprocess.Popen(["konsole", "--hold", "-e", "bash", "-c", " ; ".join(cmds)], start_new_session=True)
+        say(f"Klart – dina filer hamnar nu i {base}.")
+        refresh()
+
+    def media_card():
+        c = QFrame()
+        c.setObjectName("card")
+        v = QVBoxLayout(c)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(8)
+        head = QHBoxLayout()
+        head.addWidget(lab("VAR HAMNAR DINA FILER", "lbl"), 1)
+        allb = QPushButton("Allt till en disk …")
+        allb.setObjectName("primary")
+        allb.clicked.connect(choose_all)
+        head.addWidget(allb)
+        v.addLayout(head)
+        for pid, name, desc, cur in media_places():
+            r = QHBoxLayout()
+            t = lab(f"<b>{name}</b><br><span style='color:#8a8a8a'>{cur}</span>")
+            t.setToolTip(desc)
+            r.addWidget(t, 1)
+            b = QPushButton("Ändra …")
+            b.clicked.connect(lambda _=False, pid=pid, name=name, cur=cur: choose(pid, name, cur))
+            r.addWidget(b)
+            v.addLayout(r)
+        return c
+
     def refresh():
         while col.count():
             it = col.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
         col.addWidget(space_card())
+        col.addWidget(media_card())
         try:
             ds = disks()
         except Exception as e:  # noqa: BLE001
@@ -457,6 +655,9 @@ def main():
     a = sys.argv[1:]
     if a and a[0] == "clean":
         clean()
+    elif a and a[0] == "move" and len(a) == 3:
+        print(f"\n  Flyttar {a[1]} → {a[2]}\n")
+        move_contents(a[1], a[2])
     elif a and a[0] == "list":
         for d in disks():
             flag = "SKYDDAD" if d["protected"] else "ok"
