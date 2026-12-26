@@ -12,7 +12,7 @@ import time
 from PyQt6.QtCore import QProcess, QProcessEnvironment, Qt, QTimer
 from PyQt6.QtGui import QFont, QFontDatabase, QIcon, QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
+    QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -43,6 +43,9 @@ QPushButton#primary:disabled {{ background: #3a4a10; color: #6a7a40; }}
 QPushButton#ghost {{ background: transparent; color: #d8d8d8; border: 1px solid #333;
     border-radius: 12px; padding: 0 22px; min-height: 46px; font-size: 15px; }}
 QPushButton#ghost:hover {{ border-color: #555; }}
+QComboBox {{ background: #111; color: #eee; border: 1px solid #333; border-radius: 10px; padding: 8px 12px; font-size: 13px; }}
+QComboBox:hover {{ border-color: {LIME}; }} QComboBox::drop-down {{ border: none; width: 26px; }}
+QComboBox QAbstractItemView {{ background: #141414; color: #eee; border: 1px solid #333; selection-background-color: {LIME}; selection-color: #000; padding: 4px; }}
 QPushButton#link {{ background: transparent; color: {LIME}; border: none; font-size: 14px; }}
 QPushButton#card {{ background: {CARD}; border: 2px solid {LINE}; border-radius: 16px; text-align: left; }}
 QPushButton#card:checked {{ border-color: {LIME}; }}
@@ -84,6 +87,59 @@ def read_system():
         elif key:
             info[key] = val
     return info
+
+
+BAD_FS = {"ntfs", "ntfs3", "fuseblk", "exfat", "vfat", "msdos"}
+HOME = os.path.expanduser("~")
+STATE = os.path.join(HOME, ".config/xhu")
+
+
+def current_ai_dir():
+    try:
+        d = open(os.path.join(STATE, "ai-dir")).read().strip()
+        if d:
+            return d
+    except OSError:
+        pass
+    return os.path.join(HOME, ".local/share/xhu-ai")
+
+
+def place_info(path):
+    """Filsystem och ledigt utrymme (GB) för en mapp, även om den inte finns än."""
+    p = path
+    while p and not os.path.exists(p):
+        p = os.path.dirname(p)
+    try:
+        st = os.statvfs(p or "/")
+        free = st.f_bavail * st.f_frsize / 1e9
+    except OSError:
+        free = 0
+    fs = subprocess.run(["findmnt", "-no", "FSTYPE", "-T", p or "/"], capture_output=True, text=True).stdout.strip()
+    return fs, free
+
+
+def ai_places():
+    """Hemmappen plus andra Linux-diskar som är monterade."""
+    out = [("Hemmappen (standard)", os.path.join(HOME, ".local/share/xhu-ai"))]
+    seen = {os.path.realpath(HOME)}
+    r = subprocess.run(["findmnt", "-rno", "TARGET,FSTYPE"], capture_output=True, text=True).stdout
+    for line in r.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        tgt, fs = parts[0].replace("\\x20", " "), parts[1]
+        if fs in BAD_FS or fs not in ("ext4", "btrfs", "xfs", "f2fs"):
+            continue
+        if not tgt.startswith(("/run/media/", "/mnt/", "/var/mnt/", "/media/", "/data")):
+            continue
+        if os.path.realpath(tgt) in seen:
+            continue
+        seen.add(os.path.realpath(tgt))
+        out.append((f"Disk: {os.path.basename(tgt) or tgt}", os.path.join(tgt, "xhu-ai")))
+    cur = current_ai_dir()
+    if cur not in [p for _, p in out]:
+        out.insert(0, ("Nuvarande plats", cur))
+    return out
 
 
 def fits(size, vram):
@@ -276,7 +332,7 @@ class Installer(QWidget):
         self.setObjectName("root")
         self.setWindowTitle("xhu AI – installation")
         self.setWindowIcon(QIcon(LOGO))
-        self.setFixedSize(960, 640)
+        self.setFixedSize(960, 720)
         self.info = read_system()
         self.proc = None
         self.buffer = ""
@@ -368,6 +424,28 @@ class Installer(QWidget):
         body.addLayout(cols)
         body.addStretch(1)
 
+        # var AI:n ska installeras
+        place = QHBoxLayout()
+        place.setSpacing(10)
+        place.addWidget(label("INSTALLERA I", "section"))
+        self.place = QComboBox()
+        self.place.setMinimumWidth(380)
+        for name, path in ai_places():
+            self.place.addItem(f"{name} – {path}", path)
+        cur = current_ai_dir()
+        i = self.place.findData(cur)
+        self.place.setCurrentIndex(max(0, i))
+        self.place.currentIndexChanged.connect(self.update_total)
+        place.addWidget(self.place, 1)
+        pick = QPushButton("Välj mapp …")
+        pick.setObjectName("ghost")
+        pick.clicked.connect(self.pick_place)
+        place.addWidget(pick)
+        body.addLayout(place)
+        self.place_note = label("", wrap=True, style=f"color:{MUTED}; font-size:12px;")
+        body.addWidget(self.place_note)
+        QTimer.singleShot(0, self.update_total)
+
         back = QPushButton("Tillbaka")
         back.setObjectName("ghost")
         back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
@@ -415,12 +493,42 @@ class Installer(QWidget):
         code = [r for r in self.code_rows if r.isChecked()] if self.card_code.isChecked() else []
         return chat, code
 
+    def pick_place(self):
+        d = QFileDialog.getExistingDirectory(self, "Välj var AI:n ska ligga", os.path.dirname(self.place.currentData() or HOME))
+        if not d:
+            return
+        path = d if os.path.basename(d.rstrip("/")) == "xhu-ai" else os.path.join(d, "xhu-ai")
+        i = self.place.findData(path)
+        if i < 0:
+            self.place.addItem(f"Vald mapp – {path}", path)
+            i = self.place.count() - 1
+        self.place.setCurrentIndex(i)
+
     def update_total(self):
         chat, code = self.chosen()
         sizes = {r.tag: r.size for r in chat + code}
         gb = sum(sizes.values())
         self.total.setText(f"Att ladda ner: ca {gb + 3} GB")
         ok = (not self.card_chat.isChecked() or chat) and (not self.card_code.isChecked() or code)
+        path = self.place.currentData() if hasattr(self, "place") else None
+        if path:
+            fs, free = place_info(path)
+            notes, bad = [], False
+            if fs in BAD_FS:
+                notes.append("⚠ Det här är en Windows-disk (NTFS/exFAT) – AI:n fungerar inte där. Välj en Linux-disk.")
+                bad = True
+            elif free < gb + 5:
+                notes.append(f"⚠ Bara {free:.0f} GB ledigt – det behövs ca {gb + 5} GB. Välj färre modeller eller en annan disk.")
+                bad = True
+            else:
+                notes.append(f"{free:.0f} GB ledigt på disken.")
+            if path.startswith("/run/media/"):
+                notes.append("Disken måste vara ansluten och monterad när du startar AI:n.")
+            if path != current_ai_dir() and os.path.isdir(os.path.join(current_ai_dir(), "ollama")):
+                notes.append(f"Dina modeller flyttas från {current_ai_dir()}, så du slipper ladda ner dem igen.")
+            self.place_note.setText("  ".join(notes))
+            self.place_note.setStyleSheet(f"color:{'#ff8a8a' if bad else MUTED}; font-size:12px;")
+            ok = ok and not bad
         self.install_btn.setEnabled(bool(ok))
 
     def go_models(self):
@@ -622,6 +730,7 @@ class Installer(QWidget):
         env.insert("XHU_CLAUDE", "yes" if self.card_code.isChecked() else "no")
         env.insert("XHU_CHAT_MODELS", " ".join(self.chat_tags))
         env.insert("XHU_CODE_MODELS", " ".join(self.code_tags))
+        env.insert("XHU_AI_DIR", self.place.currentData() or current_ai_dir())
         env.insert("PYTHONUNBUFFERED", "1")
         self.proc = QProcess(self)
         self.proc.setProcessEnvironment(env)

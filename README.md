@@ -268,3 +268,10 @@ Det finns fyra sätt att öppna QR-koden:
 - **xhu Mobil** i startmenyn
 
 Skanna koden med telefonens kamera. Telefonen måste vara på samma Wi-Fi som datorn.
+
+## Välj var AI:n installeras
+I guiden för xhu AI väljer du under **Installera i** var modellerna och chatten ska ligga. Det kan vara i hemmappen (standard), på en annan Linux-disk eller i en mapp du väljer själv.
+- Guiden visar hur mycket ledigt utrymme det finns och varnar om det inte räcker.
+- Windows-diskar (NTFS och exFAT) fungerar inte och stoppas.
+- Byter du plats senare flyttas modellerna dit, så du slipper ladda ner dem igen.
+- Platsen sparas i `~/.config/xhu/ai-dir`.

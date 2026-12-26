@@ -15,7 +15,7 @@ xhu-ai-remove:
     rm -f ~/.local/share/applications/xhu-ai.desktop ~/Desktop/xhu-ai.desktop ~/.config/xhu/ai-installed
     rm -f ~/.local/bin/claude-local ~/.local/share/applications/claude-code-local.desktop ~/.config/xhu/claude-code-installed
     systemctl --user daemon-reload
-    echo "Lokal AI borttagen. Modellerna ligger kvar i ~/.local/share/xhu-ai – ta bort mappen för att frigöra plats."
+    echo "Lokal AI borttagen. Modellerna ligger kvar i $(cat ~/.config/xhu/ai-dir 2>/dev/null || echo ~/.local/share/xhu-ai) – ta bort mappen för att frigöra plats."
 
 # Starta den lokala AI:n
 xhu-ai-start:

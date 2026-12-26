@@ -19,9 +19,29 @@ if [ "$NONINT" = "0" ] && has_gui && [ "${XHU_NO_GUI:-0}" != "1" ] && python3 -c
 fi
 
 CFG="$HOME/.config/containers/systemd"
-DATA="$HOME/.local/share/xhu-ai"
+fail() { echo "@@ERROR $*"; exit 1; }
 STATE="$HOME/.config/xhu"
-mkdir -p "$CFG" "$DATA/ollama" "$DATA/webui" "$STATE"
+mkdir -p "$STATE"
+# Var AI:n (modellerna och chatten) ligger. Kan väljas i guiden; sparas i ~/.config/xhu/ai-dir
+OLD_DATA="$(cat "$STATE/ai-dir" 2>/dev/null)"; OLD_DATA="${OLD_DATA:-$HOME/.local/share/xhu-ai}"
+DATA="${XHU_AI_DIR:-$OLD_DATA}"
+DATA="${DATA%/}"
+case "$(findmnt -no FSTYPE -T "$(dirname "$DATA")" 2>/dev/null)" in
+  ntfs|ntfs3|fuseblk|exfat|vfat|msdos) fail "Mappen $DATA ligger på en Windows-disk (NTFS/exFAT). Välj en Linux-disk (ext4, btrfs eller xfs)." ;;
+esac
+# flytta en tidigare installation till den nya platsen
+if [ "$DATA" != "$OLD_DATA" ] && [ -d "$OLD_DATA/ollama" ] && [ -n "$(ls -A "$OLD_DATA/ollama" 2>/dev/null)" ] && [ ! -e "$DATA/ollama" ]; then
+  echo "==> Flyttar AI:n från $OLD_DATA till $DATA …"
+  systemctl --user stop xhu-ai-chat.service ollama.service 2>/dev/null || true
+  mkdir -p "$(dirname "$DATA")"
+  if ! mv -T "$OLD_DATA" "$DATA" 2>/dev/null; then
+    mkdir -p "$DATA" && cp -a "$OLD_DATA/." "$DATA/" || fail "Kunde inte flytta AI:n till $DATA."
+    echo "Kopierat. Den gamla mappen $OLD_DATA ligger kvar – ta bort den när allt fungerar."
+  fi
+fi
+mkdir -p "$CFG" "$DATA/ollama" "$DATA/webui" || fail "Kan inte skapa $DATA – har du rätt att skriva där?"
+echo "$DATA" > "$STATE/ai-dir"
+echo "AI:n installeras i: $DATA"
 
 detect_gpu
 echo "==> Hittade: $(gpu_name) – $(gpu_label)"
