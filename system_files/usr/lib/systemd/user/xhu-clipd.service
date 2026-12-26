@@ -4,6 +4,7 @@ After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
+TimeoutStopSec=5
 ExecStart=/usr/bin/xhu-clipd
 Restart=on-failure
 RestartSec=5

@@ -14,6 +14,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -92,6 +93,22 @@ def status():
     return code == 0, out
 
 
+def restart():
+    """Starta om snällt: låt KDE avsluta sessionen först (annars kan skärmen bli grå och hänga),
+    och starta om direkt via systemd om KDE inte svarar."""
+    for q in ("qdbus6", "qdbus", "qdbus-qt6"):
+        exe = shutil.which(q)
+        if not exe:
+            continue
+        r = subprocess.run([exe, "org.kde.Shutdown", "/Shutdown", "org.kde.Shutdown.logoutAndReboot"],
+                           capture_output=True, timeout=5)
+        if r.returncode == 0:
+            # säkerhetsnät: har KDE inte startat om inom 25 s gör systemd det
+            subprocess.Popen(["sh", "-c", "sleep 25; systemctl reboot"], start_new_session=True)
+            return
+    subprocess.Popen(["systemctl", "reboot"], start_new_session=True)
+
+
 def reboot(appid=None, name="", do_reboot=True):
     """Sätt Windows som nästa start (och lappen med spelet), starta sedan om."""
     args = ["--launch", f"steam://rungameid/{appid}", name or appid] if appid else []
@@ -99,7 +116,7 @@ def reboot(appid=None, name="", do_reboot=True):
     if code != 0:
         return False, out or "Kunde inte ställa in omstarten."
     if do_reboot and not os.environ.get("XHU_WINDOWS_DRY"):
-        subprocess.Popen(["systemctl", "reboot"])
+        restart()
     return True, out
 
 

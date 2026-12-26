@@ -4,6 +4,7 @@ After=graphical-session.target network-online.target
 PartOf=graphical-session.target
 
 [Service]
+TimeoutStopSec=5
 Type=oneshot
 ExecStart=/usr/libexec/xhu-chat-setup
 Restart=on-failure
