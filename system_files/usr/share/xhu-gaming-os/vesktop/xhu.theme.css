@@ -2,7 +2,7 @@
  * @name xhu gaming
  * @description Svart med lime – samma stil som xhu gaming OS.
  * @author xhu
- * @version 2.0.0
+ * @version 2.1.0
  */
 :root, .theme-dark, .theme-darker, .theme-midnight, .visual-refresh {
   --xhu-lime: #BFFF00;
@@ -70,9 +70,12 @@
 
 /* xhu i fönstrets titelrad */
 [class*="titleBar"] { background: #050505 !important; border-bottom: 1px solid var(--xhu-line); }
+/* "xhu-discord" istället för Discord-texten */
+[class*="titleBar"] [class*="wordmark"], [class*="titleBar"] [class*="title_"] > svg { display: none !important; }
 [class*="titleBar"]::before {
-  content: ""; width: 16px; height: 16px; margin: 0 8px 0 10px; flex: 0 0 auto; align-self: center;
-  background: var(--xhu-logo) center / contain no-repeat;
+  content: "xhu-discord"; flex: 0 0 auto; align-self: center; margin-left: 10px; padding-left: 24px;
+  height: 16px; line-height: 16px; font: 800 12px Inter, "Noto Sans", sans-serif; letter-spacing: .06em;
+  color: #f2f2f2; background: var(--xhu-logo) left center / 16px 16px no-repeat; white-space: nowrap;
 }
 
 /* servrar: lime markering istället för vit */
