@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Windows-bryggan
+GenericName=Spela Windows-spel
+Comment=Starta om till Windows och starta spelet där med ett klick (Destiny 2, Apex, PUBG …)
+Exec=/usr/bin/xhu-windows
+Icon=/usr/share/pixmaps/xhu-gaming-os.png
+Terminal=false
+Categories=Game;System;
+Keywords=windows;brygga;bryggan;destiny;apex;pubg;anticheat;omstart;dualboot;
+StartupWMClass=xhu-windows
+Actions=reboot;
+
+[Desktop Action reboot]
+Name=Starta om till Windows nu
+Exec=/usr/bin/xhu-windows reboot
