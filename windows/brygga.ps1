@@ -140,7 +140,12 @@ if ($Launch) {
         if ([int64]$j.at -gt $last) {
           Set-Content -Path $state -Value $j.at
           # bara Steam-spel, och bara om lappen är färsk (högst 30 min gammal)
-          if ($j.url -match '^steam://rungameid/\d{1,10}$' -and ($now - [int64]$j.at) -lt 1800) {
+          # Windows och xhu kan visa olika tid (hela timmar, tidszon/BIOS-klocka) – räkna bort det.
+          $age = $now - [int64]$j.at
+          $off = [math]::Round($age / 3600) * 3600
+          $fresh = ([math]::Abs($off) -le 50400) -and (($age - $off) -gt -300) -and (($age - $off) -lt 1800)
+          if ($off -ne 0) { Log "klockorna skiljer $($off / 3600) h mellan xhu och Windows – räknar bort det" }
+          if ($j.url -match '^steam://rungameid/\d{1,10}$' -and $fresh) {
             Log "startar $($j.game) ($($j.url))"
             Start-Sleep -Seconds 4
             Start-Process $j.url
