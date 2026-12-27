@@ -68,8 +68,16 @@ def has_old_nvidia():
     return bool(re.search(r"NVIDIA.*(GTX\s?(9\d\d|10\d\d)M?|GM\d{3}|GP\d{3})", out))
 
 
+def embedded(image):
+    """Finns servern redan på USB:n (server-ISO:n)? Då behövs inget internet."""
+    try:
+        return subprocess.run(["sudo", "-n", "podman", "image", "exists", image], capture_output=True, timeout=15).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def install_cmd(image, dev):
-    inner = (f"podman pull {shlex.quote(image)} && "
+    inner = (f"(podman image exists {shlex.quote(image)} || podman pull {shlex.quote(image)}) && "
              f"podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t "
              f"-v /dev:/dev -v /var/lib/containers:/var/lib/containers {shlex.quote(image)} "
              f"bootc install to-disk --wipe --target-imgref {shlex.quote(image)} {shlex.quote(dev)}")
@@ -123,7 +131,7 @@ def gui():
     v.setSpacing(12)
     v.addWidget(lab("XHU GAMING SERVER", "lbl"))
     v.addWidget(lab("Gör den här datorn till en xhu gaming server", "h"))
-    v.addWidget(lab("Hela disken du väljer raderas. Servern hämtas från internet (cirka 3 GB).", "muted"))
+    v.addWidget(lab("Hela disken du väljer raderas. Servern hämtas från internet (cirka 3 GB) om den inte redan finns på USB:n.", "muted"))
 
     c1, cv1 = card()
     cv1.addWidget(lab("1. VÄLJ DISK", "lbl"))
@@ -149,8 +157,14 @@ def gui():
     cv2.addWidget(lab("2. VILKEN VERSION", "lbl"))
     vgroup = QButtonGroup(w)
     nv = has_old_nvidia()
+    emb = {k: embedded(v[0]) for k, v in IMAGES.items()}
     for key, (img, title, desc) in IMAGES.items():
-        rb = QRadioButton(f"{title}" + ("   (rekommenderas för den här datorn)" if (key == "nvidia") == nv else ""))
+        extra = "   (rekommenderas för den här datorn)" if (key == "nvidia") == nv else ""
+        if emb[key]:
+            desc += " Finns på USB:n – inget internet behövs."
+        elif any(emb.values()):
+            desc += " Laddas ner under installationen (kräver internet)."
+        rb = QRadioButton(f"{title}" + extra)
         rb.setProperty("img", img)
         vgroup.addButton(rb)
         cv2.addWidget(rb)

@@ -152,3 +152,27 @@ mkdir /mnt
 
 # Clean up dnf cache to save space
 dnf clean all
+
+
+# ---------- server-ISO: installerar xhu gaming server i stället för xhu gaming OS ----------
+if [[ "${ISO_KIND:-os}" == "server" ]]; then
+    echo "Gör om live-miljön till installation av xhu gaming server …"
+    # ingen Anaconda-genväg (den installerar skrivbordssystemet) – xhu-server-install i stället
+    pins=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/xhu-live-pins.js
+    [[ -f $pins ]] && sed -i 's#applications:liveinst.desktop#applications:xhu-server-install.desktop#' "$pins"
+    rm -f /usr/share/applications/liveinst.desktop /usr/share/applications/org.fedoraproject.AnacondaInstaller.desktop
+    mkdir -p /etc/skel/.config/autostart /etc/skel/Desktop
+    cat > /etc/skel/.config/autostart/xhu-server-install.desktop <<'DESK'
+[Desktop Entry]
+Type=Application
+Name=Installera xhu gaming server
+Exec=sh -c "sleep 6; exec /usr/bin/xhu-server-install"
+Icon=/usr/share/pixmaps/xhu-gaming-os.png
+X-KDE-autostart-phase=2
+DESK
+    cp /usr/share/applications/xhu-server-install.desktop /etc/skel/Desktop/ && chmod +x /etc/skel/Desktop/xhu-server-install.desktop
+    sed -i 's/Starta xhu gaming OS (installera)/Installera xhu gaming server/; s/Starta xhu gaming OS (enkel grafik)/Installera xhu gaming server (enkel grafik)/' \
+        /usr/lib/bootc-image-builder/iso.yaml
+    echo "xhu gaming server – installations-USB" >/etc/system-release
+    cat /usr/lib/bootc-image-builder/iso.yaml
+fi

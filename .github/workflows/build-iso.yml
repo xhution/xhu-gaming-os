@@ -24,7 +24,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image_name: [xhu-gaming-os, xhu-gaming-os-nvidia]
+        include:
+          - { image_name: xhu-gaming-os, kind: os }
+          - { image_name: xhu-gaming-os-nvidia, kind: os }
+          - { image_name: xhu-gaming-server, kind: server }
+          - { image_name: xhu-gaming-server-nvidia, kind: server }
     steps:
       - name: Frigör diskutrymme
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
@@ -58,6 +62,7 @@ jobs:
             --build-arg BASE_IMAGE="$BASE_IMAGE" \
             --build-arg INSTALL_IMAGE_PAYLOAD="$INSTALL_IMAGE_PAYLOAD" \
             --build-arg FLATPAK_DIR_SHORTNAME=kde_flatpaks \
+            --build-arg ISO_KIND=${{ matrix.kind }} \
             -t localhost/payload:latest installer/
 
       - name: Diskutrymme
@@ -69,7 +74,7 @@ jobs:
         uses: ublue-os/titanoboa@cb43b4bd9a015fa70dd12a92668fb8d928128416
         with:
           image-ref: localhost/payload:latest
-          iso-dest: ${{ matrix.image_name }}-live-amd64.iso
+          iso-dest: ${{ matrix.kind == 'server' && format('{0}-amd64.iso', matrix.image_name) || format('{0}-live-amd64.iso', matrix.image_name) }}
 
       - name: Förbered nedladdning
         id: upload-directory
