@@ -54,4 +54,5 @@ elif [ -n "$URL" ]; then
 fi
 
 if [ "$DRY" = 1 ]; then echo "dry: skulle sätta BootNext=$entry"; else "$EFIBOOT" -q -n "$entry"; fi
+logger -t xhu-windows-boot "BootNext=$entry esp=${ESP:-ingen} spel=${NAME:-inget} url=${URL:-ingen} lapp=$( [ -n "$ESP" ] && [ -f "$ESP/xhu/launch.json" ] && echo skriven || echo nej )" 2>/dev/null || true
 echo "ok windows=$entry esp=${ESP:-ingen}"

@@ -93,12 +93,37 @@ if ($Uninstall) {
 }
 
 if ($ReadEsp) {
+  Log "ReadEsp: letar efter lappen från xhu gaming OS"
+  $found = $false
   $drive = $null
   try {
     $drive = Mount-Esp
     $f = Join-Path $drive 'xhu\launch.json'
-    if (Test-Path $f) { Copy-Item -Force $f $Pending; Remove-Item -Force $f; Log "lapp hittad: $(Get-Content $Pending -Raw)" }
+    if (Test-Path $f) {
+      Copy-Item -Force $f $Pending; Remove-Item -Force $f; $found = $true
+      Log "lapp hittad på systempartitionen: $(Get-Content $Pending -Raw)"
+    } else { Log "ReadEsp: ingen lapp på systempartitionen ($drive)" }
   } catch { Log "ReadEsp: $_" } finally { if ($drive) { & mountvol $drive /D | Out-Null } }
+  if (-not $found) {
+    # xhu kan ha skrivit på en annan EFI-partition (t.ex. om Windows och xhu ligger på olika diskar)
+    try {
+      $esps = Get-Partition | Where-Object { $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' }
+      Log "ReadEsp: hittade $(@($esps).Count) EFI-partitioner"
+      foreach ($p in $esps) {
+        foreach ($ap in $p.AccessPaths) {
+          if ($ap -notlike '\\?\Volume*') { continue }
+          $f = Join-Path $ap 'xhu\launch.json'
+          if (Test-Path -LiteralPath $f) {
+            Copy-Item -Force -LiteralPath $f $Pending; Remove-Item -Force -LiteralPath $f; $found = $true
+            Log "lapp hittad på disk $($p.DiskNumber) partition $($p.PartitionNumber): $(Get-Content $Pending -Raw)"
+            break
+          }
+        }
+        if ($found) { break }
+      }
+      if (-not $found) { Log "ReadEsp: ingen lapp på någon EFI-partition" }
+    } catch { Log "ReadEsp (alla): $_" }
+  }
   exit 0
 }
 
@@ -106,7 +131,8 @@ if ($Launch) {
   $state = Join-Path $env:LOCALAPPDATA 'XHU\brygga-last.txt'
   New-Item -ItemType Directory -Force -Path (Split-Path $state) | Out-Null
   $last = 0; if (Test-Path $state) { $last = [int64]((Get-Content $state -Raw).Trim()) }
-  for ($i = 0; $i -lt 60; $i++) {
+  Log "Launch: väntar på lappen"
+  for ($i = 0; $i -lt 120; $i++) {
     if (Test-Path $Pending) {
       try {
         $j = Get-Content $Pending -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -118,13 +144,14 @@ if ($Launch) {
             Log "startar $($j.game) ($($j.url))"
             Start-Sleep -Seconds 4
             Start-Process $j.url
-          } else { Log "lappen ignorerad: $($j.url)" }
-        }
+          } else { Log "lappen ignorerad (för gammal eller fel adress): $($j.url) at=$($j.at) nu=$now" }
+        } else { Log "Launch: lappen är redan använd (at=$($j.at))" }
       } catch { Log "Launch: $_" }
       exit 0
     }
     Start-Sleep -Seconds 2
   }
+  Log "Launch: ingen lapp efter 4 minuter – inget spel att starta"
   exit 0
 }
 
