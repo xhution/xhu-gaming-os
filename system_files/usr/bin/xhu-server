@@ -828,7 +828,10 @@ def gui():
             row = QHBoxLayout()
             c = colors.get(a["state"], "#777")
             txt = f"<b>{a['name']}</b> &nbsp;<span style='color:{c}'>● {a['state']}</span>"
-            txt += f"<br><span style='color:#8a8a8a'>{a['job'] or a.get('status') or a['desc']}</span>"
+            short = re.split(r" – | \(|\. ", a["desc"])[0].rstrip(".")
+            if len(short) > 60:
+                short = short[:57].rstrip() + "…"
+            txt += f"<br><span style='color:#8a8a8a'>{a['job'] or a.get('status') or short}</span>"
             row.addWidget(lab(txt), 1)
             if not a["job"]:
                 if not a["installed"]:
@@ -1039,7 +1042,9 @@ def gui():
             return
         s_name.setText(s.get("name", "xhu gaming server"))
         up = s.get("uptime", 0)
-        s_info.setText(("🔒 Krypterad  ·  " if cfg.get("fp") else "") + f"{cfg['url'].split('//')[1]}  ·  igång {up // 86400} d {up % 86400 // 3600} h  ·  version {s.get('version', '?')}"
+        up_txt = (f"{up // 86400} d {up % 86400 // 3600} h" if up >= 86400 else
+                  f"{up // 3600} h {up % 3600 // 60} min" if up >= 3600 else f"{max(1, up // 60)} min")
+        s_info.setText(("🔒 Krypterad  ·  " if cfg.get("fp") else "") + f"{cfg['url'].split('//')[1]}  ·  igång {up_txt}  ·  version {s.get('version', '?')}"
                        + (f"  ·  {s['temp']} °C" if s.get("temp") else ""))
         cpu = s.get("cpu") or 0
         bars["cpu"][0].setValue(int(cpu))
