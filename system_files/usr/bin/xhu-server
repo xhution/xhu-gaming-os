@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""xhu Server – kopplar ihop xhu gaming OS med xhu gaming server i hemnätverket.
+
+  xhu-server            fönstret: hitta servern, para ihop med koden, se status
+  xhu-server find       visar servrar i nätverket
+  xhu-server status     visar status för den parade servern
+"""
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+HOME = os.path.expanduser("~")
+CONF = os.path.join(HOME, ".config/xhu/server.json")
+LIME = "#BFFF00"
+
+
+def load():
+    try:
+        return json.load(open(CONF, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save(d):
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    fd = os.open(CONF + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(CONF + ".tmp", CONF)
+
+
+def forget():
+    try:
+        os.remove(CONF)
+    except OSError:
+        pass
+
+
+def call(url, path, data=None, token=None, timeout=4):
+    req = urllib.request.Request(url.rstrip("/") + path, method="POST" if data is not None else "GET",
+                                 data=json.dumps(data).encode() if data is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {}
+    except (urllib.error.URLError, OSError, ValueError):
+        return 0, {}
+
+
+def find():
+    """Servrar som annonserar sig med mDNS (_xhu-server._tcp)."""
+    out, seen = [], set()
+    if shutil.which("avahi-browse"):
+        try:
+            r = subprocess.run(["avahi-browse", "-rpt", "_xhu-server._tcp"], capture_output=True, text=True, timeout=8)
+            for line in r.stdout.splitlines():
+                p = line.split(";")
+                if len(p) >= 9 and p[0] == "=" and p[2] == "IPv4":
+                    url = f"http://{p[7]}:{p[8]}"
+                    if url not in seen:
+                        seen.add(url)
+                        out.append({"name": p[3].replace("\\032", " "), "url": url, "host": p[6]})
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if not out:   # utan avahi: prova standardnamnet
+        try:
+            ip = socket.gethostbyname("xhu-server.local")
+            out.append({"name": "xhu gaming server", "url": f"http://{ip}:8484", "host": "xhu-server.local"})
+        except OSError:
+            pass
+    return out
+
+
+def normalize(addr):
+    addr = addr.strip()
+    if not addr:
+        return ""
+    if not re.match(r"^https?://", addr):
+        addr = "http://" + addr
+    if not re.search(r":\d+$", addr.split("//", 1)[1].split("/")[0]):
+        addr = addr.rstrip("/") + ":8484"
+    return addr.rstrip("/")
+
+
+def human(n):
+    n = float(n or 0)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            return f"{n:.0f} {u}" if u in ("B", "KB", "MB") else f"{n:.1f} {u}"
+        n /= 1024
+
+
+def gui():
+    from PyQt6.QtCore import QThread, QTimer, pyqtSignal
+    from PyQt6.QtGui import QIcon
+    from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
+                                 QStackedWidget, QVBoxLayout, QWidget)
+
+    app = QApplication(sys.argv)
+    app.setDesktopFileName("xhu-server")
+    app.setStyleSheet(f"""
+      QWidget {{ background:#0a0a0a; color:#f2f2f2; font-family:Inter; font-size:14px; }}
+      QLabel {{ background:transparent; }}
+      QLabel#h {{ font-size:20px; font-weight:800; }} QLabel#lbl {{ color:{LIME}; font-size:11px; font-weight:800; letter-spacing:2px; }}
+      QLabel#muted {{ color:#8a8a8a; }} QLabel#err {{ color:#ff7a7a; }} QLabel#big {{ font-size:24px; font-weight:900; }}
+      QFrame#card {{ background:#141414; border:1px solid #262626; border-radius:14px; }}
+      QPushButton {{ background:#1b1b1b; border:1px solid #2c2c2c; border-radius:10px; padding:9px 14px; font-weight:700; }}
+      QPushButton:hover {{ border-color:{LIME}; }}
+      QPushButton#primary {{ background:{LIME}; color:#000; border:0; }}
+      QLineEdit {{ background:#0f0f0f; border:1px solid #2c2c2c; border-radius:10px; padding:9px 10px; }}
+      QLineEdit#code {{ font-size:26px; font-weight:900; letter-spacing:6px; }}
+      QLineEdit:focus {{ border-color:{LIME}; }}
+      QProgressBar {{ background:#1b1b1b; border:0; border-radius:4px; height:8px; color:transparent; }}
+      QProgressBar::chunk {{ background:{LIME}; border-radius:4px; }}
+      QWidget#page {{ background:transparent; }}
+    """)
+
+    def lab(t, obj=None):
+        x = QLabel(t)
+        x.setWordWrap(True)
+        if obj:
+            x.setObjectName(obj)
+        return x
+
+    def card():
+        c = QFrame()
+        c.setObjectName("card")
+        v = QVBoxLayout(c)
+        v.setContentsMargins(16, 14, 16, 14)
+        return c, v
+
+    class Finder(QThread):
+        done = pyqtSignal(list)
+
+        def run(self):
+            self.done.emit(find())
+
+    w = QWidget()
+    w.setWindowTitle("xhu Server")
+    if os.path.exists("/usr/share/pixmaps/xhu-gaming-os.png"):
+        w.setWindowIcon(QIcon("/usr/share/pixmaps/xhu-gaming-os.png"))
+    w.resize(640, 640)
+    outer = QVBoxLayout(w)
+    outer.setContentsMargins(22, 20, 22, 20)
+    outer.addWidget(lab("XHU SERVER", "lbl"))
+    title = lab("Din server i hemnätverket", "h")
+    outer.addWidget(title)
+    stack = QStackedWidget()
+    outer.addWidget(stack, 1)
+
+    # --- sida 1: para ihop ---
+    p1 = QWidget()
+    p1.setObjectName("page")
+    v1 = QVBoxLayout(p1)
+    v1.setContentsMargins(0, 10, 0, 0)
+    c, cv = card()
+    cv.addWidget(lab("1. HITTA SERVERN", "lbl"))
+    found_lbl = lab("Letar i nätverket …", "muted")
+    cv.addWidget(found_lbl)
+    addr = QLineEdit()
+    addr.setPlaceholderText("Adress, t.ex. 192.168.1.50 eller xhu-server.local")
+    cv.addWidget(addr)
+    again = QPushButton("Leta igen")
+    row = QHBoxLayout()
+    row.addStretch(1)
+    row.addWidget(again)
+    cv.addLayout(row)
+    v1.addWidget(c)
+    c2, cv2 = card()
+    cv2.addWidget(lab("2. SKRIV KODEN FRÅN SERVERNS SKÄRM", "lbl"))
+    code = QLineEdit()
+    code.setObjectName("code")
+    code.setPlaceholderText("123 456")
+    code.setMaxLength(7)
+    cv2.addWidget(code)
+    pair_b = QPushButton("Para ihop")
+    pair_b.setObjectName("primary")
+    cv2.addWidget(pair_b)
+    msg = lab("", "muted")
+    cv2.addWidget(msg)
+    v1.addWidget(c2)
+    v1.addWidget(lab("Har du ingen server än? Installera xhu gaming server på en gammal dator – "
+                     "se github.com/xhution/xhu-gaming-server.", "muted"))
+    v1.addStretch(1)
+    stack.addWidget(p1)
+
+    # --- sida 2: status ---
+    p2 = QWidget()
+    p2.setObjectName("page")
+    v2 = QVBoxLayout(p2)
+    v2.setContentsMargins(0, 10, 0, 0)
+    sc, scv = card()
+    s_name = lab("–", "big")
+    s_info = lab("", "muted")
+    scv.addWidget(lab("ANSLUTEN", "lbl"))
+    scv.addWidget(s_name)
+    scv.addWidget(s_info)
+    v2.addWidget(sc)
+    bars = {}
+    for key, name in (("cpu", "PROCESSOR"), ("mem", "MINNE"), ("disk", "DISK")):
+        bc, bv = card()
+        bv.addWidget(lab(name, "lbl"))
+        pb = QProgressBar()
+        pb.setRange(0, 100)
+        pb.setFixedHeight(8)
+        t = lab("", "muted")
+        bv.addWidget(pb)
+        bv.addWidget(t)
+        bars[key] = (pb, t)
+        v2.addWidget(bc)
+    r2 = QHBoxLayout()
+    web_b = QPushButton("Öppna webbsidan")
+    web_b.setObjectName("primary")
+    off_b = QPushButton("Koppla bort")
+    r2.addWidget(off_b)
+    r2.addStretch(1)
+    r2.addWidget(web_b)
+    v2.addLayout(r2)
+    v2.addStretch(1)
+    stack.addWidget(p2)
+
+    found = []
+
+    def on_found(lst):
+        found[:] = lst
+        if lst:
+            found_lbl.setText("Hittade: " + ", ".join(f"{x['name']} ({x['url'].split('//')[1]})" for x in lst))
+            if not addr.text():
+                addr.setText(lst[0]["url"])
+        else:
+            found_lbl.setText("Hittade ingen server automatiskt. Skriv adressen som syns på serverns skärm.")
+
+    finder = Finder()
+    finder.done.connect(on_found)
+
+    def search():
+        found_lbl.setText("Letar i nätverket …")
+        if not finder.isRunning():
+            finder.start()
+
+    again.clicked.connect(search)
+
+    def do_pair():
+        url = normalize(addr.text())
+        if not url:
+            msg.setText("Skriv serverns adress först.")
+            return
+        st, j = call(url, "/api/pair", {"code": code.text(), "device": socket.gethostname()})
+        if st == 200 and j.get("token"):
+            save({"url": url, "token": j["token"], "id": j.get("id"), "name": j.get("name")})
+            code.clear()
+            msg.setText("")
+            show()
+        elif st == 0:
+            msg.setText("Når inte servern på " + url + ". Är den igång och på samma nätverk?")
+        else:
+            msg.setText(j.get("error") or f"Det gick inte ({st}).")
+
+    pair_b.clicked.connect(do_pair)
+    code.returnPressed.connect(do_pair)
+
+    def refresh():
+        cfg = load()
+        if not cfg:
+            return
+        st, s = call(cfg["url"], "/api/status", token=cfg["token"])
+        if st == 401:
+            forget()
+            msg.setText("Servern känner inte igen den här datorn längre – para ihop igen.")
+            show()
+            return
+        if st != 200:
+            s_info.setText(f"Når inte servern just nu ({cfg['url']}).")
+            return
+        s_name.setText(s.get("name", "xhu gaming server"))
+        up = s.get("uptime", 0)
+        s_info.setText(f"{cfg['url']}  ·  igång {up // 86400} d {up % 86400 // 3600} h  ·  version {s.get('version', '?')}"
+                       + (f"  ·  {s['temp']} °C" if s.get("temp") else ""))
+        cpu = s.get("cpu") or 0
+        bars["cpu"][0].setValue(int(cpu))
+        bars["cpu"][1].setText(f"{cpu} %  ·  {s.get('cores')} trådar")
+        m = s.get("mem") or {}
+        if m.get("total"):
+            bars["mem"][0].setValue(int(100 * m["used"] / m["total"]))
+            bars["mem"][1].setText(f"{human(m['used'])} av {human(m['total'])}")
+        d = (s.get("disks") or [{}])[0]
+        if d.get("total"):
+            bars["disk"][0].setValue(int(100 * d["used"] / d["total"]))
+            bars["disk"][1].setText(f"{human(d['free'])} ledigt av {human(d['total'])}")
+
+    def show():
+        if load():
+            stack.setCurrentIndex(1)
+            refresh()
+        else:
+            stack.setCurrentIndex(0)
+            search()
+
+    def unpair():
+        cfg = load()
+        if cfg:
+            call(cfg["url"], "/api/unpair", {"id": cfg.get("id")}, token=cfg["token"])
+        forget()
+        show()
+
+    off_b.clicked.connect(unpair)
+    web_b.clicked.connect(lambda: subprocess.Popen(["xdg-open", load().get("url", "")], start_new_session=True))
+    timer = QTimer(w)
+    timer.timeout.connect(lambda: stack.currentIndex() == 1 and refresh())
+    timer.start(5000)
+    show()
+    w.show()
+    if os.environ.get("XHU_SERVER_SHOT"):
+        QTimer.singleShot(1500, lambda: (w.grab().save(os.environ["XHU_SERVER_SHOT"]), app.quit()))
+    return app.exec()
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] == "find":
+        for s in find():
+            print(f"{s['name']}  {s['url']}")
+    elif a and a[0] == "status":
+        cfg = load()
+        if not cfg:
+            print("Ingen server parad. Kör xhu-server och para ihop.")
+            sys.exit(1)
+        st, s = call(cfg["url"], "/api/status", token=cfg["token"])
+        print(json.dumps(s, ensure_ascii=False, indent=1) if st == 200 else f"Når inte servern ({st}).")
+    elif a and a[0] in ("-h", "--help"):
+        print(__doc__)
+    else:
+        sys.exit(gui())
+
+
+if __name__ == "__main__":
+    main()

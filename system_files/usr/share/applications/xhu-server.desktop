@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Server
+Comment=Koppla ihop med din xhu gaming server och se hur den mår
+Exec=/usr/bin/xhu-server
+Icon=/usr/share/pixmaps/xhu-gaming-os.png
+Terminal=false
+Categories=System;Network;
+Keywords=server;xhu;nas;backup;hemserver;

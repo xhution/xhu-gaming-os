@@ -292,3 +292,6 @@ Systemdisken, Windows och startpartitionerna går aldrig att formatera, och den 
 
 ## Shaders sparas
 NVIDIA får spara upp till 12 GB shaders och rensar dem aldrig (`/usr/lib/environment.d/60-xhu-shadercache.conf`). Spel som CS2 behöver då inte bygga om dem vid varje start, bara när spelet eller drivrutinen uppdateras.
+
+## xhu Server
+Portal → **xhu Server** (eller sök "Server" i menyn) hittar din [xhu gaming server](https://github.com/xhution/xhu-gaming-server) i hemnätverket. Du parar ihop med den sexsiffriga koden som syns på serverns skärm och ser sedan processor, minne och disk. Kopplingen sparas i `~/.config/xhu/server.json`, som bara du kan läsa.
