@@ -4,14 +4,15 @@ conky -c /usr/share/conky/conky.conf &
 
 sv() { [[ "${LC_MESSAGES:-${LANG:-C}}" == sv* ]]; }
 ICON=/usr/share/pixmaps/xhu-gaming-os.png
+PRODUCT="xhu gaming OS"; [[ -f /etc/xhu-server-iso ]] && PRODUCT="xhu gaming server"
 
 # 1. Gammalt BIOS-läge (CSM/Legacy) stöds inte
 if [[ ! -d /sys/firmware/efi ]]; then
     if sv; then
-        msg="xhu gaming OS kräver UEFI.\n\nGå in i datorns UEFI/BIOS-inställningar, stäng av CSM/Legacy-läget och starta om."
+        msg="$PRODUCT kräver UEFI.\n\nGå in i datorns UEFI/BIOS-inställningar, stäng av CSM/Legacy-läget och starta om."
         btn="Stäng av"
     else
-        msg="xhu gaming OS requires UEFI.\n\nOpen your UEFI/BIOS settings, disable CSM/Legacy mode and restart."
+        msg="$PRODUCT requires UEFI.\n\nOpen your UEFI/BIOS settings, disable CSM/Legacy mode and restart."
         btn="Shut down"
     fi
     yad --undecorated --on-top --timeout=0 --image="$ICON" --button="$btn:0" --text="$msg" || true
@@ -23,10 +24,10 @@ mem_kb=$(awk '/^MemTotal/{print $2}' /proc/meminfo)
 if [[ -n "$mem_kb" && "$mem_kb" -lt 5000000 ]]; then
     gb=$(awk '/^MemTotal/{printf "%.0f", $2/1024/1024}' /proc/meminfo)
     if sv; then
-        msg="Du behöver <b>minst 8 GB minne</b> för att installera xhu gaming OS.\n\nDatorn har ungefär $gb GB, så installationen misslyckas troligen."
+        msg="Du behöver <b>minst 8 GB minne</b> för att installera $PRODUCT.\n\nDatorn har ungefär $gb GB, så installationen misslyckas troligen."
         title="För lite minne"; b1="Fortsätt ändå"; b2="Stäng av"
     else
-        msg="You need <b>at least 8 GB of memory</b> to install xhu gaming OS.\n\nThis computer has about $gb GB, so the installation will probably fail."
+        msg="You need <b>at least 8 GB of memory</b> to install $PRODUCT.\n\nThis computer has about $gb GB, so the installation will probably fail."
         title="Not enough memory"; b1="Continue anyway"; b2="Shut down"
     fi
     yad --on-top --warning --image="$ICON" --title="$title" --text="$msg" --button="$b1:0" --button="$b2:1"
@@ -67,11 +68,32 @@ if lspci -nn | grep -E '\[03' | grep -qi nvidia && [[ "$image_name" != *-nvidia*
         msg="This computer has an <b>Nvidia graphics card</b>, but this is the AMD/Intel version of xhu gaming OS.\n\nPlease download <b>xhu-gaming-os-nvidia</b> instead for proper gaming performance."
         b1="Install anyway"; b2="Shut down"
     fi
-    yad --on-top --warning --image="$ICON" --title="xhu gaming OS" --text="$msg" --button="$b1:0" --button="$b2:1"
+    yad --on-top --warning --image="$ICON" --title="$PRODUCT" --text="$msg" --button="$b1:0" --button="$b2:1"
     [[ $? -eq 1 ]] && { systemctl poweroff || shutdown -h now; }
 fi
 
 # 5. Välkommen
+if [[ -f /etc/xhu-server-iso ]]; then
+    # server-USB:n: installerar xhu gaming server
+    if sv; then
+        text="<span size='x-large'><b>Välkommen till xhu gaming server</b></span>\n\nDen här USB-stickan gör datorn till en <b>xhu gaming server</b>.\nServern finns redan på stickan – inget internet behövs.\n"
+        t="Välkommen"; bi="Installera xhu gaming server"; br="Återställ starthanteraren"; bc="Stäng"
+    else
+        text="<span size='x-large'><b>Welcome to xhu gaming server</b></span>\n\nThis USB stick turns the computer into an <b>xhu gaming server</b>.\nThe server is already on the stick – no internet needed.\n"
+        t="Welcome"; bi="Install xhu gaming server"; br="Restore boot loader"; bc="Close"
+    fi
+    while true; do
+        yad --no-escape --on-top --center --image="$ICON" --text-align=center --buttons-layout=center \
+            --title="$t" --text="$text" \
+            --button="$bi:10" --button="$br:20" --button="$bc:0"
+        case $? in
+            10) /usr/bin/xhu-server-install & disown $!; break ;;
+            20) /usr/bin/bootloader_restore & disown $!; break ;;
+            0) break ;;
+        esac
+    done
+    exit 0
+fi
 if sv; then
     text="<span size='x-large'><b>Välkommen till xhu gaming OS</b></span>\n\nDet här är live-versionen. Den är till för att <b>installera</b> och felsöka –\nspel körs inte här, och prestandan är inte den riktiga.\n"
     t="Välkommen"; bi="Installera xhu gaming OS"; br="Återställ starthanteraren"; bc="Stäng"
