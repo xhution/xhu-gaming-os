@@ -692,7 +692,7 @@ def gui():
     w.setWindowTitle("xhu Server")
     if os.path.exists("/usr/share/pixmaps/xhu-gaming-os.png"):
         w.setWindowIcon(QIcon("/usr/share/pixmaps/xhu-gaming-os.png"))
-    w.resize(680, 860)
+    w.resize(700, 980)
     outer = QVBoxLayout(w)
     outer.setContentsMargins(22, 20, 22, 20)
     outer.addWidget(lab("XHU SERVER", "lbl"))
@@ -791,7 +791,71 @@ def gui():
     wrow.addWidget(wol_b)
     acv.addLayout(wrow)
     v2.addWidget(ac)
+    apc, apv = card()
+    apv.addWidget(lab("APPAR PÅ SERVERN", "lbl"))
+    apps_box = QVBoxLayout()
+    apv.addLayout(apps_box)
+    v2.addWidget(apc)
     upd_mode = {"apply": False}
+
+    def app_action(aid, action, name):
+        if action == "remove" and QMessageBox.question(w, "Ta bort", f"Ta bort {name}? Datan finns kvar på servern.") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        st, j = scall(load(), "/api/apps", {"id": aid, "action": action}, timeout=8)
+        if st != 200:
+            QMessageBox.warning(w, "xhu Server", j.get("error") or "Det gick inte.")
+        QTimer.singleShot(500, load_apps)
+
+    def load_apps():
+        cfg = load()
+        if not cfg:
+            return
+        st, j = scall(cfg, "/api/apps", timeout=6)
+        if st != 200:
+            return
+        while apps_box.count():
+            it = apps_box.takeAt(0)
+            if it.layout():
+                while it.layout().count():
+                    x = it.layout().takeAt(0)
+                    if x.widget():
+                        x.widget().deleteLater()
+            elif it.widget():
+                it.widget().deleteLater()
+        colors = {"på": LIME, "fel": "#ff6b6b", "pågår": "#ffd666", "startar": "#ffd666"}
+        for a in j.get("apps", []):
+            row = QHBoxLayout()
+            c = colors.get(a["state"], "#777")
+            txt = f"<b>{a['name']}</b> &nbsp;<span style='color:{c}'>● {a['state']}</span>"
+            txt += f"<br><span style='color:#8a8a8a'>{a['job'] or a['desc']}</span>"
+            row.addWidget(lab(txt), 1)
+            if not a["job"]:
+                if not a["installed"]:
+                    b = QPushButton("Installera …")
+                    b.setObjectName("primary")
+                    b.clicked.connect(lambda _=False: subprocess.Popen(["xdg-open", load()["url"] + "/#appar"], start_new_session=True))
+                    row.addWidget(b)
+                else:
+                    if a["state"] == "på" and a["open"]:
+                        b = QPushButton("Öppna")
+                        b.setObjectName("primary")
+                        b.clicked.connect(lambda _=False, u=a["open"]: subprocess.Popen(["xdg-open", u], start_new_session=True))
+                        row.addWidget(b)
+                    if a["state"] == "pausad":
+                        b = QPushButton("Slå på")
+                        b.clicked.connect(lambda _=False, i=a["id"], n=a["name"]: app_action(i, "on", n))
+                    else:
+                        b = QPushButton("Stäng av")
+                        b.clicked.connect(lambda _=False, i=a["id"], n=a["name"]: app_action(i, "off", n))
+                    row.addWidget(b)
+                    if a["settings"]:
+                        b2 = QPushButton("Inställningar …")
+                        b2.clicked.connect(lambda _=False: subprocess.Popen(["xdg-open", load()["url"] + "/#appar"], start_new_session=True))
+                        row.addWidget(b2)
+            apps_box.addLayout(row)
+        if any(a["job"] for a in j.get("apps", [])):
+            QTimer.singleShot(3000, load_apps)
 
     def admin(action, **extra):
         cfg = load()
@@ -989,6 +1053,7 @@ def gui():
             refresh()
             show_wol()
             QTimer.singleShot(300, show_update)
+            QTimer.singleShot(500, load_apps)
         else:
             stack.setCurrentIndex(0)
             search()
