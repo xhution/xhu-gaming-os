@@ -828,7 +828,7 @@ def gui():
             row = QHBoxLayout()
             c = colors.get(a["state"], "#777")
             txt = f"<b>{a['name']}</b> &nbsp;<span style='color:{c}'>● {a['state']}</span>"
-            txt += f"<br><span style='color:#8a8a8a'>{a['job'] or a['desc']}</span>"
+            txt += f"<br><span style='color:#8a8a8a'>{a['job'] or a.get('status') or a['desc']}</span>"
             row.addWidget(lab(txt), 1)
             if not a["job"]:
                 if not a["installed"]:
@@ -849,12 +849,18 @@ def gui():
                         b = QPushButton("Stäng av")
                         b.clicked.connect(lambda _=False, i=a["id"], n=a["name"]: app_action(i, "off", n))
                     row.addWidget(b)
+                    for c in a.get("commands", []):
+                        b3 = QPushButton(c["label"])
+                        b3.clicked.connect(lambda _=False, i=a["id"], cid=c["id"]: (
+                            scall(load(), "/api/apps", {"id": i, "action": "cmd", "cmd": cid}, timeout=8),
+                            QTimer.singleShot(500, load_apps)))
+                        row.addWidget(b3)
                     if a["settings"]:
                         b2 = QPushButton("Inställningar …")
                         b2.clicked.connect(lambda _=False: subprocess.Popen(["xdg-open", load()["url"] + "/#appar"], start_new_session=True))
                         row.addWidget(b2)
             apps_box.addLayout(row)
-        if any(a["job"] for a in j.get("apps", [])):
+        if any(a["job"] or a.get("status") for a in j.get("apps", [])):
             QTimer.singleShot(3000, load_apps)
 
     def admin(action, **extra):
