@@ -5,8 +5,18 @@
   xhu-server find       visar servrar i nätverket
   xhu-server status     visar status för den parade servern
   xhu-server daemon     bakgrundstjänsten: håller kontakten, hittar servern igen om adressen ändras,
-                        säger till när den försvinner och när en ny server dyker upp
+                        säger till när den försvinner och när en ny server dyker upp, visar serverns besked
+  xhu-server send FIL…  skickar filer till servern (Filer/Inkommande) – används av "Skicka till xhu Server"
+  xhu-server files      öppnar serverns filer i Dolphin
+
+Kopplingen är krypterad (TLS) och låst till serverns fingeravtryck från parningen.
+Filerna nås med SFTP och en egen nyckel – inget lösenord.
 """
+import hashlib
+import http.client
+import ssl
+import threading
+import urllib.parse
 import concurrent.futures
 import ipaddress
 import time
@@ -75,6 +85,166 @@ def _call(url, path, data=None, token=None, timeout=4):
             return e.code, {}
     except (urllib.error.URLError, OSError, ValueError):
         return 0, {}
+
+
+def scall(cfg, path, data=None, timeout=4, retries=1):
+    """Krypterat anrop som bara pratar med servern vars fingeravtryck sparades vid parningen.
+    Svarar -1 om en annan dator svarar på adressen – då skickas ingen token alls."""
+    if not cfg.get("fp"):
+        return call(cfg["url"], path, data, token=cfg.get("token"), timeout=timeout, retries=retries)
+    host = urllib.parse.urlparse(cfg["url"]).hostname
+    port = int(cfg.get("tls_port") or 8443)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE        # vi litar på fingeravtrycket, inte på en certifikatutfärdare
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    for attempt in range(retries + 1):
+        conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
+        try:
+            conn.connect()
+            fp = hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest()
+            if fp != cfg["fp"]:
+                return -1, {"error": "En annan dator svarar på serverns adress"}
+            body = json.dumps(data).encode() if data is not None else None
+            headers = {"Content-Type": "application/json", "Authorization": "Bearer " + cfg["token"]}
+            conn.request("POST" if data is not None else "GET", path, body=body, headers=headers)
+            r = conn.getresponse()
+            raw = r.read()
+            try:
+                return r.status, json.loads(raw or b"{}")
+            except ValueError:
+                return r.status, {}
+        except (OSError, ssl.SSLError, http.client.HTTPException):
+            if attempt == retries:
+                return 0, {}
+            time.sleep(0.5)
+        finally:
+            conn.close()
+    return 0, {}
+
+
+SSH_DIR = os.path.join(HOME, ".ssh")
+SSH_KEY = os.path.join(SSH_DIR, "xhu_server_ed25519")
+SSH_CONF = os.path.join(SSH_DIR, "xhu-server.conf")
+SSH_KNOWN = os.path.join(SSH_DIR, "xhu_server_known_hosts")
+PLACES = os.path.join(HOME, ".local/share/user-places.xbel")
+FILES_URL = "sftp://xhu-server/Filer"
+
+
+def ssh_pubkey():
+    """Den här datorns nyckel till serverns filer (skapas en gång, utan lösenfras)."""
+    os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+    if not os.path.exists(SSH_KEY) and shutil.which("ssh-keygen"):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "xhu-" + socket.gethostname(),
+                        "-f", SSH_KEY], capture_output=True)
+    try:
+        return open(SSH_KEY + ".pub", encoding="utf-8").read().split(" xhu-")[0].strip()
+    except OSError:
+        return None
+
+
+def write_ssh(cfg):
+    """SSH-inställning för "xhu-server": rätt adress, rätt nyckel och serverns riktiga värdnyckel."""
+    host = urllib.parse.urlparse(cfg["url"]).hostname
+    os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+    block = (f"# Skrivs av xhu Server – ändras automatiskt om serverns adress ändras\n"
+             f"Host xhu-server\n    HostName {host}\n    Port {int(cfg.get('ssh_port') or 22)}\n"
+             f"    User {cfg.get('sftp_user', 'xhudata')}\n"
+             f"    IdentityFile {SSH_KEY}\n    IdentitiesOnly yes\n    HostKeyAlias xhu-server\n"
+             f"    UserKnownHostsFile {SSH_KNOWN}\n"
+             f"    StrictHostKeyChecking {'yes' if cfg.get('ssh_host_key') else 'accept-new'}\n"
+             f"    ServerAliveInterval 15\n    ConnectTimeout 5\n")
+    with open(SSH_CONF, "w", encoding="utf-8") as f:
+        f.write(block)
+    os.chmod(SSH_CONF, 0o600)
+    if cfg.get("ssh_host_key"):
+        # både namnet och adressen, så att även Dolphin (libssh) känner igen servern utan att fråga
+        port = int(cfg.get("ssh_port") or 22)
+        names = ["xhu-server", host if port == 22 else f"[{host}]:{port}"]
+        with open(SSH_KNOWN, "w", encoding="utf-8") as f:
+            f.write(f"{','.join(names)} {cfg['ssh_host_key']}\n")
+    main_conf = os.path.join(SSH_DIR, "config")
+    try:
+        cur = open(main_conf, encoding="utf-8").read()
+    except OSError:
+        cur = ""
+    inc = f"Include {SSH_CONF}"
+    if inc not in cur:
+        with open(main_conf, "w", encoding="utf-8") as f:
+            f.write(inc + "\n\n" + cur)
+        os.chmod(main_conf, 0o600)
+
+
+def add_place():
+    """Servern som en egen plats i Dolphins sidopanel."""
+    try:
+        xml = open(PLACES, encoding="utf-8").read()
+    except OSError:
+        return False
+    if FILES_URL in xml or "</xbel>" not in xml:
+        return FILES_URL in xml
+    bm = (f' <bookmark href="{FILES_URL}">\n  <title>xhu Server</title>\n  <info>\n'
+          f'   <metadata owner="http://freedesktop.org">\n    <bookmark:icon name="network-server"/>\n'
+          f'   </metadata>\n  </info>\n </bookmark>\n')
+    xml = xml.replace("</xbel>", bm + "</xbel>", 1)
+    tmp = PLACES + ".xhu-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(xml)
+    os.replace(tmp, PLACES)
+    return True
+
+
+def remove_place():
+    try:
+        xml = open(PLACES, encoding="utf-8").read()
+    except OSError:
+        return
+    new = re.sub(r' ?<bookmark href="' + re.escape(FILES_URL) + r'">.*?</bookmark>\n?', "", xml, flags=re.S)
+    if new != xml:
+        with open(PLACES + ".xhu-tmp", "w", encoding="utf-8") as f:
+            f.write(new)
+        os.replace(PLACES + ".xhu-tmp", PLACES)
+
+
+def send_files(paths):
+    paths = [p for p in paths if os.path.exists(p)]
+    if not paths:
+        return False
+    batch = "\n".join("put -r " + json.dumps(os.path.abspath(p)) + " Inkommande/" for p in paths) + "\n"
+    r = subprocess.run(["sftp", "-q", "-F", os.path.join(SSH_DIR, "config"), "-b", "-", "xhu-server"],
+                       input=batch, capture_output=True, text=True, timeout=3600)
+    names = ", ".join(os.path.basename(p) for p in paths[:3]) + ("…" if len(paths) > 3 else "")
+    if r.returncode == 0:
+        notify("Skickat till xhu Server", f"{names} ligger i Filer/Inkommande.")
+        return True
+    notify("Kunde inte skicka", (r.stderr or "Servern svarar inte").strip()[-200:])
+    return False
+
+
+def pair(url, code_text):
+    """Para ihop: hämta fingeravtrycket, para krypterat, spara allt och ställ in filåtkomsten."""
+    j = info(url, timeout=3)
+    if not j:
+        return 0, {"error": "Når inte servern på " + url}
+    data = {"code": code_text, "device": socket.gethostname()}
+    key = ssh_pubkey()
+    if key:
+        data["ssh_key"] = key
+    if j.get("fp"):
+        tmp = {"url": url, "fp": j["fp"], "tls_port": j.get("tls_port", 8443), "token": ""}
+        st, r = scall(tmp, "/api/pair", data)
+    else:
+        st, r = call(url, "/api/pair", data)
+    if st == 200 and r.get("token"):
+        cfg = {"url": url, "token": r["token"], "id": r.get("id"), "name": r.get("name"),
+               "server_id": r.get("server_id"), "fp": r.get("fp") or j.get("fp"),
+               "tls_port": r.get("tls_port", 8443), "sftp_user": r.get("sftp_user", "xhudata"),
+               "ssh_host_key": r.get("ssh_host_key"), "ssh_port": r.get("ssh_port", 22), "files": bool(key)}
+        save(cfg)
+        if key:
+            write_ssh(cfg)
+            add_place()
+    return st, r
 
 
 def info(url, timeout=1.5):
@@ -178,6 +348,8 @@ def relocate(cfg):
         if sid and f.get("id") == sid and f["url"] != cfg.get("url"):
             cfg["url"] = f["url"]
             save(cfg)
+            if cfg.get("files"):
+                write_ssh(cfg)
             return True
     return False
 
@@ -208,8 +380,7 @@ def hello(cfg):
                 os_name += " " + line.split("=", 1)[1].strip().strip('"')
     except OSError:
         pass
-    return call(cfg["url"], "/api/hello", {"host": socket.gethostname(), "macs": macs(), "os": os_name},
-                token=cfg["token"], timeout=4)
+    return scall(cfg, "/api/hello", {"host": socket.gethostname(), "macs": macs(), "os": os_name}, timeout=4)
 
 
 def write_state(**kw):
@@ -240,9 +411,32 @@ def notify(title, body, action=None):
     return False
 
 
+def event_loop():
+    """Serverns besked i realtid (väntar på servern i upp till 25 s per fråga)."""
+    last = -1
+    while True:
+        cfg = load()
+        if not cfg:
+            last = -1
+            time.sleep(5)
+            continue
+        q = f"/api/events?after={last}"
+        st, j = scall(cfg, q, timeout=35, retries=0)
+        if st != 200:
+            time.sleep(5)
+            continue
+        if last >= 0:
+            for e in j.get("events", []):
+                if e.get("source") and e.get("source") == cfg.get("id"):
+                    continue
+                notify(e.get("title", "xhu gaming server"), e.get("body", ""))
+        last = j.get("last", last)
+
+
 def daemon():
     """Håller kontakten med servern. Robust: tål att servern startar om, byter adress eller är borta en stund."""
-    fails, offline_since, told_offline, last_seen_new = 0, None, False, 0
+    fails, offline_since, told_offline, last_seen_new, told_pin = 0, None, False, 0, False
+    threading.Thread(target=event_loop, daemon=True).start()
     while True:
         cfg = load()
         if not cfg:
@@ -265,6 +459,16 @@ def daemon():
             time.sleep(15)
             continue
         st, j = hello(cfg)
+        if st == -1:
+            # någon annan svarar på adressen – leta efter den riktiga servern, skicka aldrig token dit
+            write_state(state="söker", url=cfg["url"], since=int(time.time()))
+            if not told_pin:
+                told_pin = True
+                notify("xhu gaming server", "En annan dator svarar på serverns adress. Jag letar efter den riktiga servern.")
+            relocate(cfg)
+            time.sleep(20)
+            continue
+        told_pin = False
         if st == 200:
             if not cfg.get("server_id") and j.get("id"):
                 cfg["server_id"] = j["id"]
@@ -434,8 +638,11 @@ def gui():
     web_b = QPushButton("Öppna webbsidan")
     web_b.setObjectName("primary")
     off_b = QPushButton("Koppla bort")
+    files_b = QPushButton("Öppna filerna")
+    files_b.clicked.connect(lambda: subprocess.Popen(["dolphin", FILES_URL], start_new_session=True))
     r2.addWidget(off_b)
     r2.addStretch(1)
+    r2.addWidget(files_b)
     r2.addWidget(web_b)
     v2.addLayout(r2)
     v2.addStretch(1)
@@ -467,10 +674,8 @@ def gui():
         if not url:
             msg.setText("Skriv serverns adress först.")
             return
-        st, j = call(url, "/api/pair", {"code": code.text(), "device": socket.gethostname()})
+        st, j = pair(url, code.text())
         if st == 200 and j.get("token"):
-            save({"url": url, "token": j["token"], "id": j.get("id"), "name": j.get("name"),
-                  "server_id": j.get("server_id")})
             subprocess.run(["systemctl", "--user", "restart", "xhu-server-link.service"], capture_output=True)
             code.clear()
             msg.setText("")
@@ -487,7 +692,7 @@ def gui():
         cfg = load()
         if not cfg:
             return
-        st, s = call(cfg["url"], "/api/status", token=cfg["token"])
+        st, s = scall(cfg, "/api/status")
         if st == 401:
             forget()
             msg.setText("Servern känner inte igen den här datorn längre – para ihop igen.")
@@ -500,7 +705,7 @@ def gui():
             return
         s_name.setText(s.get("name", "xhu gaming server"))
         up = s.get("uptime", 0)
-        s_info.setText(f"{cfg['url']}  ·  igång {up // 86400} d {up % 86400 // 3600} h  ·  version {s.get('version', '?')}"
+        s_info.setText(("🔒 Krypterad  ·  " if cfg.get("fp") else "") + f"{cfg['url'].split('//')[1]}  ·  igång {up // 86400} d {up % 86400 // 3600} h  ·  version {s.get('version', '?')}"
                        + (f"  ·  {s['temp']} °C" if s.get("temp") else ""))
         cpu = s.get("cpu") or 0
         bars["cpu"][0].setValue(int(cpu))
@@ -525,8 +730,9 @@ def gui():
     def unpair():
         cfg = load()
         if cfg:
-            call(cfg["url"], "/api/unpair", {"id": cfg.get("id")}, token=cfg["token"])
+            scall(cfg, "/api/unpair", {"id": cfg.get("id")})
         forget()
+        remove_place()
         show()
 
     off_b.clicked.connect(unpair)
@@ -546,6 +752,10 @@ def main():
     if a and a[0] == "find":
         for s in find():
             print(f"{s['name']}  {s['url']}")
+    elif a and a[0] == "send":
+        sys.exit(0 if send_files(a[1:]) else 1)
+    elif a and a[0] == "files":
+        subprocess.Popen(["dolphin", FILES_URL], start_new_session=True)
     elif a and a[0] == "daemon":
         daemon()
     elif a and a[0] == "status":
@@ -553,7 +763,7 @@ def main():
         if not cfg:
             print("Ingen server parad. Kör xhu-server och para ihop.")
             sys.exit(1)
-        st, s = call(cfg["url"], "/api/status", token=cfg["token"])
+        st, s = scall(cfg, "/api/status")
         print(json.dumps(s, ensure_ascii=False, indent=1) if st == 200 else f"Når inte servern ({st}).")
     elif a and a[0] in ("-h", "--help"):
         print(__doc__)

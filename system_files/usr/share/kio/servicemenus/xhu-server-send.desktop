@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+MimeType=all/allfiles;inode/directory;
+Actions=xhuSend;
+X-KDE-Priority=TopLevel
+
+[Desktop Action xhuSend]
+Name=Skicka till xhu Server
+Icon=network-server
+Exec=/usr/bin/xhu-server send %F
