@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=xhu Live
+GenericName=Sänd spelet till XHU Media Server
+Comment=Sänd skärmen och ljudet live – titta i TV:n, mobilen eller en annan dator
+Exec=xhu-server live
+Icon=xhu-gaming-os
+Terminal=false
+Categories=AudioVideo;Game;
+Keywords=live;stream;sänd;media;xhu;
+Actions=stop;
+
+[Desktop Action stop]
+Name=Stoppa sändningen
+Exec=xhu-server live stop
