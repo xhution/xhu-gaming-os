@@ -48,6 +48,11 @@ elif [[ "$desktop_env" == "kde" ]]; then
     cp -a /src/system_files/kde/. /
 fi
 
+# Server-ISO: uppstartsskärmen säger XHU GAMING SERVER (måste ändras innan initramfs byggs om)
+if [[ "${ISO_KIND:-os}" == "server" && -f /usr/share/plymouth/themes/xhu/xhu.script ]]; then
+    sed -i 's/X H U   G A M I N G   O S/X H U   G A M I N G   S E R V E R/' /usr/share/plymouth/themes/xhu/xhu.script
+fi
+
 # Run the preinitramfs hook
 "$SCRIPT_DIR/titanoboa_hook_preinitramfs.sh"
 
