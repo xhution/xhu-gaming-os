@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Installera xhu gaming server på en dator – körs från xhu gaming OS-USB:n (live).
+
+Starta den gamla datorn från xhu gaming OS-USB:n, öppna Portal → Installera xhu gaming server.
+Välj disk och bekräfta: hela disken raderas och servern installeras med `bootc install to-disk`.
+Kräver internet (servern hämtas från GitHub) och helst 8 GB RAM eller mer.
+"""
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+LIME = "#BFFF00"
+IMAGES = {
+    "vanlig": ("ghcr.io/xhution/xhu-gaming-server:latest", "Vanlig", "Intel/AMD-grafik, VMware och de flesta datorer."),
+    "nvidia": ("ghcr.io/xhution/xhu-gaming-server-nvidia:latest", "NVIDIA GTX 900/1000",
+               "Med NVIDIA-drivrutinen 580 – för t.ex. GTX 980M i MSI GT72. Stäng av Secure Boot i BIOS."),
+}
+NAME_RE = re.compile(r"^[a-z0-9]+$")
+
+
+def human(n):
+    n = float(n or 0)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            return f"{n:.0f} {u}" if u in ("B", "KB", "MB") else f"{n:.1f} {u}"
+        n /= 1024
+
+
+def disks():
+    """Diskar som går att installera på: inte USB-stickan vi startade från och inget som används."""
+    src = os.environ.get("XHU_INSTALL_LSBLK")
+    if src:
+        data = json.load(open(src))
+    else:
+        data = json.loads(subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,MOUNTPOINTS"],
+                                         capture_output=True, text=True).stdout or "{}")
+    out = []
+
+    def mounted(d):
+        if any(m for m in (d.get("mountpoints") or []) if m):
+            return True
+        return any(mounted(c) for c in d.get("children") or [])
+
+    for d in data.get("blockdevices", []):
+        if d.get("type") != "disk" or d["name"].startswith(("loop", "zram", "sr", "ram")):
+            continue
+        size = int(d.get("size") or 0)
+        busy = mounted(d)
+        reason = None
+        if busy:
+            reason = "Används just nu (USB-stickan du startade från, eller en disk som är monterad)."
+        elif size < 32 * 1024 ** 3:
+            reason = "För liten – servern behöver minst 32 GB."
+        out.append({"name": d["name"], "path": d["path"], "size": size, "model": (d.get("model") or "").strip(),
+                    "tran": d.get("tran") or "", "usb": bool(d.get("rm")) or d.get("tran") == "usb", "blocked": reason})
+    return out
+
+
+def has_old_nvidia():
+    try:
+        out = subprocess.run(["lspci"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(re.search(r"NVIDIA.*(GTX\s?(9\d\d|10\d\d)M?|GM\d{3}|GP\d{3})", out))
+
+
+def install_cmd(image, dev):
+    inner = (f"podman pull {shlex.quote(image)} && "
+             f"podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t "
+             f"-v /dev:/dev -v /var/lib/containers:/var/lib/containers {shlex.quote(image)} "
+             f"bootc install to-disk --wipe --target-imgref {shlex.quote(image)} {shlex.quote(dev)}")
+    return ["bash", "-c",
+            "echo; echo '  XHU GAMING SERVER – installerar på " + dev + "'; echo; "
+            "sudo bash -c " + shlex.quote(inner) + " && "
+            "{ echo; echo '  ✔ Klart! Ta ur USB-stickan och starta om datorn.'; echo '  Skärmen visar sedan adress och parningskod.'; } || "
+            "{ echo; echo '  ✖ Installationen misslyckades. Kolla internet och försök igen.'; }"]
+
+
+def gui():
+    from PyQt6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+                                 QPushButton, QRadioButton, QVBoxLayout, QWidget)
+    app = QApplication(sys.argv)
+    app.setDesktopFileName("xhu-server-install")
+    app.setStyleSheet(f"""
+      QWidget {{ background:#0a0a0a; color:#f2f2f2; font-family:Inter; font-size:14px; }}
+      QLabel {{ background:transparent; }}
+      QLabel#h {{ font-size:20px; font-weight:800; }} QLabel#lbl {{ color:{LIME}; font-size:11px; font-weight:800; letter-spacing:2px; }}
+      QLabel#muted {{ color:#8a8a8a; }} QLabel#warn {{ color:#ffb35c; }}
+      QFrame#card {{ background:#141414; border:1px solid #262626; border-radius:14px; }}
+      QRadioButton {{ spacing:10px; padding:6px 0; background:transparent; }}
+      QRadioButton::indicator {{ width:16px; height:16px; border-radius:8px; border:2px solid #444; }}
+      QRadioButton::indicator:checked {{ background:{LIME}; border-color:{LIME}; }}
+      QRadioButton:disabled {{ color:#555; }}
+      QPushButton {{ background:#1b1b1b; border:1px solid #2c2c2c; border-radius:10px; padding:10px 16px; font-weight:700; }}
+      QPushButton#danger {{ background:#2a1212; border-color:#5a2020; color:#ffb3b3; }}
+      QPushButton#danger:disabled {{ color:#555; background:#1a1212; }}
+      QLineEdit {{ background:#0f0f0f; border:1px solid #2c2c2c; border-radius:10px; padding:9px 10px; }}
+    """)
+
+    def lab(t, o=None):
+        x = QLabel(t)
+        x.setWordWrap(True)
+        if o:
+            x.setObjectName(o)
+        return x
+
+    def card():
+        c = QFrame()
+        c.setObjectName("card")
+        v = QVBoxLayout(c)
+        v.setContentsMargins(16, 14, 16, 14)
+        return c, v
+
+    w = QWidget()
+    w.setWindowTitle("Installera xhu gaming server")
+    w.resize(640, 720)
+    v = QVBoxLayout(w)
+    v.setContentsMargins(22, 20, 22, 20)
+    v.setSpacing(12)
+    v.addWidget(lab("XHU GAMING SERVER", "lbl"))
+    v.addWidget(lab("Gör den här datorn till en xhu gaming server", "h"))
+    v.addWidget(lab("Hela disken du väljer raderas. Servern hämtas från internet (cirka 3 GB).", "muted"))
+
+    c1, cv1 = card()
+    cv1.addWidget(lab("1. VÄLJ DISK", "lbl"))
+    dgroup = QButtonGroup(w)
+    ds = disks()
+    for d in ds:
+        rb = QRadioButton(f"{d['name']}  ·  {human(d['size'])}  ·  {d['model'] or 'okänd modell'}"
+                          + ("  ·  USB" if d["usb"] else ""))
+        rb.setProperty("dev", d["path"])
+        rb.setProperty("short", d["name"])
+        if d["blocked"]:
+            rb.setEnabled(False)
+            rb.setToolTip(d["blocked"])
+        dgroup.addButton(rb)
+        cv1.addWidget(rb)
+        if d["blocked"]:
+            cv1.addWidget(lab("     " + d["blocked"], "muted"))
+    if not ds:
+        cv1.addWidget(lab("Hittade ingen disk.", "warn"))
+    v.addWidget(c1)
+
+    c2, cv2 = card()
+    cv2.addWidget(lab("2. VILKEN VERSION", "lbl"))
+    vgroup = QButtonGroup(w)
+    nv = has_old_nvidia()
+    for key, (img, title, desc) in IMAGES.items():
+        rb = QRadioButton(f"{title}" + ("   (rekommenderas för den här datorn)" if (key == "nvidia") == nv else ""))
+        rb.setProperty("img", img)
+        vgroup.addButton(rb)
+        cv2.addWidget(rb)
+        cv2.addWidget(lab("     " + desc, "muted"))
+        if (key == "nvidia") == nv:
+            rb.setChecked(True)
+    v.addWidget(c2)
+
+    c3, cv3 = card()
+    cv3.addWidget(lab("3. BEKRÄFTA", "lbl"))
+    hint = lab("Välj en disk först.", "muted")
+    cv3.addWidget(hint)
+    conf = QLineEdit()
+    conf.setPlaceholderText("Skriv diskens namn, t.ex. sda")
+    cv3.addWidget(conf)
+    go = QPushButton("Radera disken och installera servern")
+    go.setObjectName("danger")
+    go.setEnabled(False)
+    cv3.addWidget(go)
+    v.addWidget(c3)
+    v.addStretch(1)
+
+    def chosen():
+        b = dgroup.checkedButton()
+        return (b.property("dev"), b.property("short")) if b else (None, None)
+
+    def update():
+        dev, short = chosen()
+        if dev:
+            hint.setText(f"Allt på <b>{dev}</b> försvinner. Skriv <b>{short}</b> för att bekräfta.")
+        go.setEnabled(bool(dev) and conf.text().strip() == short and vgroup.checkedButton() is not None)
+
+    dgroup.buttonClicked.connect(lambda _b: update())
+    conf.textChanged.connect(lambda _t: update())
+
+    def start():
+        dev, short = chosen()
+        img = vgroup.checkedButton().property("img")
+        if not dev or conf.text().strip() != short or not NAME_RE.match(short):
+            return
+        if QMessageBox.question(w, "Sista chansen", f"Radera {dev} och installera xhu gaming server?") != QMessageBox.StandardButton.Yes:
+            return
+        term = shutil.which("konsole")
+        cmd = install_cmd(img, dev)
+        if term:
+            subprocess.Popen([term, "--hold", "-e"] + cmd, start_new_session=True)
+        else:
+            subprocess.Popen(cmd, start_new_session=True)
+        go.setEnabled(False)
+        hint.setText("Installationen körs i terminalfönstret. Låt datorn vara på tills det står Klart.")
+
+    go.clicked.connect(start)
+    w.show()
+    if os.environ.get("XHU_INSTALL_SHOT"):
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(500, lambda: (w.grab().save(os.environ["XHU_INSTALL_SHOT"]), app.quit()))
+    return app.exec()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["list"]:
+        for d in disks():
+            print(d["path"], human(d["size"]), d["model"], "–", d["blocked"] or "ok")
+    else:
+        sys.exit(gui())

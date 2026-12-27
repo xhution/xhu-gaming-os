@@ -8,6 +8,8 @@
                         säger till när den försvinner och när en ny server dyker upp, visar serverns besked
   xhu-server send FIL…  skickar filer till servern (Filer/Inkommande) – används av "Skicka till xhu Server"
   xhu-server files      öppnar serverns filer i Dolphin
+  xhu-server doctor     felsökning: kollar allt mellan den här datorn och servern och säger hur du rättar det
+  xhu-server wol [on]   visar (eller slår på) att servern får väcka den här datorn
 
 Kopplingen är krypterad (TLS) och låst till serverns fingeravtryck från parningen.
 Filerna nås med SFTP och en egen nyckel – inget lösenord.
@@ -380,7 +382,8 @@ def hello(cfg):
                 os_name += " " + line.split("=", 1)[1].strip().strip('"')
     except OSError:
         pass
-    return scall(cfg, "/api/hello", {"host": socket.gethostname(), "macs": macs(), "os": os_name}, timeout=4)
+    return scall(cfg, "/api/hello", {"host": socket.gethostname(), "macs": macs(), "os": os_name,
+                                     "wol": bool(wol_enabled())}, timeout=4)
 
 
 def write_state(**kw):
@@ -409,6 +412,130 @@ def notify(title, body, action=None):
             return False
     subprocess.run(cmd, capture_output=True)
     return False
+
+
+def wired_connections():
+    try:
+        out = subprocess.run(["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    res = []
+    for line in out.splitlines():
+        parts = line.rsplit(":", 2)
+        if len(parts) == 3 and parts[1] == "802-3-ethernet":
+            res.append((parts[0].replace("\\:", ":"), parts[2]))
+    return res
+
+
+def wol_enabled():
+    cons = wired_connections()
+    if not cons:
+        return None          # bara wifi – Wake-on-LAN fungerar nästan aldrig över wifi
+    for name, _dev in cons:
+        try:
+            v = subprocess.run(["nmcli", "-g", "802-3-ethernet.wake-on-lan", "connection", "show", name],
+                               capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if "magic" in v:
+            return True
+    return False
+
+
+def enable_wol():
+    ok = False
+    for name, _dev in wired_connections():
+        r = subprocess.run(["nmcli", "connection", "modify", name, "802-3-ethernet.wake-on-lan", "magic"],
+                           capture_output=True, text=True, timeout=60)
+        ok = ok or r.returncode == 0
+    return ok
+
+
+def doctor():
+    """Felsökning på svenska: (state, rubrik, hur du rättar) för allt mellan datorerna."""
+    out = []
+
+    def add(state, title, fix=""):
+        out.append((state, title, fix))
+
+    nets = local_nets()
+    add("ok" if nets else "fail", "Nätverk: " + (", ".join(str(n) for n in nets) or "ingen adress"),
+        "" if nets else "Den här datorn har ingen adress i hemnätverket. Kolla kabeln eller wifi.")
+    def svc(args):
+        try:
+            v = (subprocess.run(args, capture_output=True, text=True, timeout=5).stdout.splitlines() or [""])[0].strip()
+        except (OSError, subprocess.TimeoutExpired):
+            v = ""
+        return {"active": "igång", "inactive": "avstängd", "failed": "har kraschat"}.get(v, "okänd"), v == "active"
+
+    av, av_ok = svc(["systemctl", "is-active", "avahi-daemon"])
+    add("ok" if av_ok else "warn", "mDNS på den här datorn: " + av,
+        "" if av_ok else "sudo systemctl enable --now avahi-daemon (servern hittas ändå via sökningen)")
+    link, link_ok = svc(["systemctl", "--user", "is-active", "xhu-server-link"])
+    cfg = load()
+    if cfg:
+        add("ok" if link_ok else "fail", "Bakgrundstjänsten: " + link,
+            "" if link_ok else "systemctl --user enable --now xhu-server-link")
+    found = mdns()
+    add("ok" if found else "warn", "Servern syns via mDNS" if found else "Servern syns inte via mDNS",
+        "" if found else "Servern hittas via sökningen i nätverket i stället. I VMware: välj nätverk Bridged, inte NAT.")
+    if not cfg:
+        any_found = found or scan()
+        add("ok" if any_found else "fail", f"Hittade {len(any_found)} server(ar) i nätverket" if any_found else "Ingen server hittades",
+            "" if any_found else "Är servern igång och på samma nätverk? I VMware: nätverk Bridged.")
+        add("warn", "Ingen server parad", "Öppna xhu Server och skriv koden från serverns skärm.")
+        return out
+    host = urllib.parse.urlparse(cfg["url"]).hostname
+    try:
+        same = any(ipaddress.ip_address(host) in n for n in nets)
+    except ValueError:
+        same = True
+    add("ok" if same else "warn", f"Servern finns på {host}" + ("" if same else " (ett annat nät)"),
+        "" if same else "Servern ligger på ett annat nät än den här datorn. I VMware: välj Bridged. Hemma: samma router.")
+    j = info(cfg["url"], timeout=3)
+    add("ok" if j else "fail", "Servern svarar" if j else "Servern svarar inte på " + cfg["url"],
+        "" if j else "Kolla att servern är igång. Den hittas igen automatiskt om den har fått ny adress.")
+    if not j:
+        return out
+    if j.get("id") and cfg.get("server_id") and j["id"] != cfg["server_id"]:
+        add("fail", "Det är en annan server på adressen", "Den riktiga servern letas upp automatiskt. Annars: para ihop igen.")
+    st, sj = scall(cfg, "/api/status", timeout=5)
+    if st == -1:
+        add("fail", "Krypteringen: fel fingeravtryck", "En annan dator svarar. Har servern installerats om? Koppla bort och para ihop igen.")
+    elif st == 401:
+        add("fail", "Servern känner inte igen den här datorn", "Koppla bort och para ihop igen.")
+    elif st == 200:
+        add("ok", "🔒 Krypterad koppling, rätt server" if cfg.get("fp") else "Kopplingen fungerar (okrypterad)",
+            "" if cfg.get("fp") else "Koppla bort och para ihop igen för att få kryptering.")
+    else:
+        add("fail", "Krypterade porten svarar inte", "Brandväggen på servern kan blockera port 8443. Kör felsökningen på servern.")
+    if cfg.get("files"):
+        if not shutil.which("sftp"):
+            add("warn", "sftp saknas på den här datorn", "")
+        else:
+            try:
+                r = subprocess.run(["sftp", "-q", "-F", os.path.join(SSH_DIR, "config"), "-b", "-", "xhu-server"],
+                                   input="pwd\n", capture_output=True, text=True, timeout=15)
+                ok = r.returncode == 0
+            except subprocess.TimeoutExpired:
+                ok = False
+                r = None
+            add("ok" if ok else "fail", "Filerna på servern går att nå" if ok else "Filerna på servern går inte att nå",
+                "" if ok else "Kolla att SSH är igång på servern. Fel: " + ((r.stderr or "").strip()[-120:] if r else "tog för lång tid"))
+    else:
+        add("warn", "Ingen filåtkomst", "Koppla bort och para ihop igen, så får den här datorn en nyckel till serverns filer.")
+    w = wol_enabled()
+    if w is None:
+        add("warn", "Bara wifi – servern kan inte väcka datorn", "Wake-on-LAN kräver nätverkskabel.")
+    else:
+        add("ok" if w else "warn", "Servern kan väcka den här datorn" if w else "Väckning är avstängd",
+            "" if w else "Tryck på 'Låt servern väcka datorn' i xhu Server (och slå på Wake on LAN i BIOS).")
+    st, dj = scall(cfg, "/api/doctor", timeout=15)
+    if st == 200:
+        for c in dj.get("checks", []):
+            add(c["state"], "Servern: " + c["title"], c.get("fix", ""))
+    return out
 
 
 def event_loop():
@@ -565,7 +692,7 @@ def gui():
     w.setWindowTitle("xhu Server")
     if os.path.exists("/usr/share/pixmaps/xhu-gaming-os.png"):
         w.setWindowIcon(QIcon("/usr/share/pixmaps/xhu-gaming-os.png"))
-    w.resize(640, 640)
+    w.resize(680, 860)
     outer = QVBoxLayout(w)
     outer.setContentsMargins(22, 20, 22, 20)
     outer.addWidget(lab("XHU SERVER", "lbl"))
@@ -634,7 +761,144 @@ def gui():
         bv.addWidget(t)
         bars[key] = (pb, t)
         v2.addWidget(bc)
+    from PyQt6.QtWidgets import QDialog, QMessageBox, QScrollArea
+    ac, acv = card()
+    acv.addWidget(lab("STYR SERVERN", "lbl"))
+    nrow = QHBoxLayout()
+    name_e = QLineEdit()
+    name_e.setPlaceholderText("Serverns namn")
+    name_b = QPushButton("Byt namn")
+    nrow.addWidget(name_e, 1)
+    nrow.addWidget(name_b)
+    acv.addLayout(nrow)
+    urow = QHBoxLayout()
+    upd_l = lab("Uppdateringar: –", "muted")
+    upd_b = QPushButton("Sök uppdatering")
+    urow.addWidget(upd_l, 1)
+    urow.addWidget(upd_b)
+    acv.addLayout(urow)
+    prow = QHBoxLayout()
+    reb_b = QPushButton("Starta om servern")
+    off2_b = QPushButton("Stäng av servern")
+    prow.addWidget(reb_b)
+    prow.addWidget(off2_b)
+    prow.addStretch(1)
+    acv.addLayout(prow)
+    wrow = QHBoxLayout()
+    wol_l = lab("", "muted")
+    wol_b = QPushButton("Låt servern väcka datorn")
+    wrow.addWidget(wol_l, 1)
+    wrow.addWidget(wol_b)
+    acv.addLayout(wrow)
+    v2.addWidget(ac)
+    upd_mode = {"apply": False}
+
+    def admin(action, **extra):
+        cfg = load()
+        st, j = scall(cfg, "/api/admin", {"action": action, **extra}, timeout=8)
+        if st != 200:
+            QMessageBox.warning(w, "xhu Server", j.get("error") or "Servern svarade inte.")
+        return st == 200, j
+
+    def do_rename():
+        n = name_e.text().strip()
+        if n:
+            ok, j = admin("rename", name=n)
+            if ok:
+                name_e.clear()
+                refresh()
+
+    def show_update(force=False):
+        cfg = load()
+        if not cfg:
+            return
+        st, u = scall(cfg, "/api/update" + ("?refresh=1" if force else ""), timeout=6)
+        if st != 200:
+            upd_l.setText("Uppdateringar: servern svarar inte")
+            return
+        ver = (f"version {u['version']} · " if u.get("version") else "")
+        upd_l.setText(f"Uppdateringar: {ver}{'kontrollerar …' if u.get('running') else u.get('text', '')}")
+        upd_mode["apply"] = bool(u.get("available"))
+        upd_b.setText("Uppdatera nu" if upd_mode["apply"] else "Sök uppdatering")
+        upd_b.setObjectName("primary" if upd_mode["apply"] else "")
+        upd_b.style().unpolish(upd_b)
+        upd_b.style().polish(upd_b)
+        if u.get("running"):
+            QTimer.singleShot(4000, show_update)
+
+    def do_update():
+        if upd_mode["apply"]:
+            if QMessageBox.question(w, "Uppdatera servern", "Uppdatera servern nu? Den startar om av sig själv när den är klar.") \
+                    == QMessageBox.StandardButton.Yes:
+                admin("update")
+                upd_l.setText("Uppdaterar … servern startar om när den är klar.")
+        else:
+            upd_l.setText("Uppdateringar: kontrollerar …")
+            show_update(True)
+
+    def do_power(action, text):
+        if QMessageBox.question(w, "xhu Server", text) == QMessageBox.StandardButton.Yes:
+            admin(action)
+
+    def show_wol():
+        v = wol_enabled()
+        if v is None:
+            wol_l.setText("Väckning: kräver nätverkskabel (fungerar inte över wifi)")
+            wol_b.setEnabled(False)
+        else:
+            wol_l.setText("Väckning: på – servern kan starta den här datorn" if v else "Väckning: av")
+            wol_b.setEnabled(not v)
+
+    def do_wol():
+        if enable_wol():
+            QMessageBox.information(w, "Väckning", "Klart. Det gäller från nästa omstart.\n\n"
+                                    "Slå också på 'Wake on LAN' (eller 'Power On By PCI-E') i datorns BIOS.\n"
+                                    "Startar du om från Windows: stäng av 'Snabbstart' i Windows energiinställningar.")
+        show_wol()
+
+    def do_doctor():
+        dlg = QDialog(w)
+        dlg.setWindowTitle("Felsökning – xhu Server")
+        dlg.resize(620, 640)
+        dv = QVBoxLayout(dlg)
+        dv.setContentsMargins(20, 18, 20, 18)
+        dv.addWidget(lab("FELSÖKNING", "lbl"))
+        head = lab("Kollar …", "h")
+        dv.addWidget(head)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        inner = QWidget()
+        inner.setObjectName("page")
+        il = QVBoxLayout(inner)
+        area.setWidget(inner)
+        dv.addWidget(area, 1)
+        close = QPushButton("Stäng")
+        close.clicked.connect(dlg.accept)
+        dv.addWidget(close)
+        dlg.show()
+        QApplication.processEvents()
+        res = doctor()
+        bad = [r for r in res if r[0] == "fail"]
+        warn = [r for r in res if r[0] == "warn"]
+        head.setText("Allt fungerar 🎉" if not bad and not warn else
+                     (f"{len(bad)} fel" if bad else "") + (" och " if bad and warn else "") + (f"{len(warn)} att kolla" if warn else ""))
+        icons = {"ok": f"<span style='color:{LIME}'>✔</span>", "warn": "<span style='color:#ffb35c'>●</span>",
+                 "fail": "<span style='color:#ff6b6b'>✖</span>"}
+        for st_, title_, fix in res:
+            il.addWidget(lab(f"{icons[st_]}&nbsp; <b>{title_}</b>" + (f"<br><span style='color:#9a9a9a'>{fix}</span>" if fix else "")))
+        il.addStretch(1)
+        dlg.exec()
+
+    name_b.clicked.connect(do_rename)
+    upd_b.clicked.connect(do_update)
+    reb_b.clicked.connect(lambda: do_power("reboot", "Starta om servern?"))
+    off2_b.clicked.connect(lambda: do_power("poweroff", "Stänga av servern? Du måste trycka på strömknappen för att starta den igen."))
+    wol_b.clicked.connect(do_wol)
+
     r2 = QHBoxLayout()
+    doc_b = QPushButton("Felsök")
+    doc_b.clicked.connect(do_doctor)
+    r2.addWidget(doc_b)
     web_b = QPushButton("Öppna webbsidan")
     web_b.setObjectName("primary")
     off_b = QPushButton("Koppla bort")
@@ -723,6 +987,8 @@ def gui():
         if load():
             stack.setCurrentIndex(1)
             refresh()
+            show_wol()
+            QTimer.singleShot(300, show_update)
         else:
             stack.setCurrentIndex(0)
             search()
@@ -752,6 +1018,18 @@ def main():
     if a and a[0] == "find":
         for s in find():
             print(f"{s['name']}  {s['url']}")
+    elif a and a[0] == "doctor":
+        icons = {"ok": "\033[38;2;191;255;0m✔\033[0m", "warn": "\033[38;2;255;180;92m●\033[0m", "fail": "\033[38;2;255;107;107m✖\033[0m"}
+        res = doctor()
+        for st, title, fix in res:
+            print(f" {icons[st]} {title}" + (f"\n     → {fix}" if fix else ""))
+        sys.exit(1 if any(r[0] == "fail" for r in res) else 0)
+    elif a and a[0] == "wol":
+        if a[1:2] == ["on"]:
+            print("Klart (gäller från nästa omstart)." if enable_wol() else "Kunde inte slå på (bara wifi?).")
+        else:
+            v = wol_enabled()
+            print("Väckning: " + ("på" if v else "av" if v is False else "bara wifi – går inte"))
     elif a and a[0] == "send":
         sys.exit(0 if send_files(a[1:]) else 1)
     elif a and a[0] == "files":

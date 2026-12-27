@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Installera xhu gaming server
+Comment=Gör den här datorn till en xhu gaming server (raderar disken du väljer)
+Exec=/usr/bin/xhu-server-install
+Icon=/usr/share/pixmaps/xhu-gaming-os.png
+Terminal=false
+Categories=System;
+Keywords=server;installera;xhu;
