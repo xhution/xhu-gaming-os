@@ -84,6 +84,7 @@ systemctl --global enable xhu-clipd.service
 systemctl --global enable xhu-pt.service
 systemctl --global enable xhu-chat-setup.service
 systemctl --global enable xhu-wallpaper-watch.service
+systemctl --global enable xhu-server-link.service
 dnf5 install -y python3-qrcode || true   # QR-koden i xhu Mobil
 # Startmenyn (GRUB) i xhu-stil + Windows i listan
 chmod 0755 /usr/libexec/xhu-grub-theme

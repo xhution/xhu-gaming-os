@@ -155,6 +155,20 @@ def collect():
         if chat_installed:
             rows.append(("xhu AI-chatt", "on", "På – http://localhost:3000") if st["xhu-ai-chat.service"]
                         else ("xhu AI-chatt", "off", "Av"))
+    # xhu gaming server – bara om en server är parad
+    if os.path.exists(os.path.expanduser("~/.config/xhu/server.json")):
+        rt = os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache")
+        try:
+            sv = json.load(open(os.path.join(rt, "xhu-server-state.json")))
+        except (OSError, ValueError):
+            sv = {}
+        fresh = sv.get("updated", 0) > time.time() - 60
+        if fresh and sv.get("state") == "ansluten":
+            rows.append(("Server", "on", f"Ansluten – {sv.get('name') or 'xhu gaming server'}"))
+        elif fresh and sv.get("state") == "söker":
+            rows.append(("Server", "wait", "Söker efter servern"))
+        else:
+            rows.append(("Server", "off", "Bakgrundstjänsten är inte igång"))
     return rows
 
 

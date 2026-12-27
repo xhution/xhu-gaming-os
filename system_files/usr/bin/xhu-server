@@ -4,7 +4,12 @@
   xhu-server            fönstret: hitta servern, para ihop med koden, se status
   xhu-server find       visar servrar i nätverket
   xhu-server status     visar status för den parade servern
+  xhu-server daemon     bakgrundstjänsten: håller kontakten, hittar servern igen om adressen ändras,
+                        säger till när den försvinner och när en ny server dyker upp
 """
+import concurrent.futures
+import ipaddress
+import time
 import json
 import os
 import re
@@ -17,6 +22,9 @@ import urllib.request
 
 HOME = os.path.expanduser("~")
 CONF = os.path.join(HOME, ".config/xhu/server.json")
+STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.join(HOME, ".cache"), "xhu-server-state.json")
+DISMISSED = os.path.join(HOME, ".config/xhu/server-ignorerade.json")
+PORT = int(os.environ.get("XHU_SERVER_PORT", "8484"))
 LIME = "#BFFF00"
 
 
@@ -42,7 +50,16 @@ def forget():
         pass
 
 
-def call(url, path, data=None, token=None, timeout=4):
+def call(url, path, data=None, token=None, timeout=4, retries=1):
+    for attempt in range(retries + 1):
+        st, j = _call(url, path, data, token, timeout)
+        if st != 0 or attempt == retries:
+            return st, j
+        time.sleep(0.5)
+    return st, j
+
+
+def _call(url, path, data=None, token=None, timeout=4):
     req = urllib.request.Request(url.rstrip("/") + path, method="POST" if data is not None else "GET",
                                  data=json.dumps(data).encode() if data is not None else None,
                                  headers={"Content-Type": "application/json"})
@@ -60,28 +77,220 @@ def call(url, path, data=None, token=None, timeout=4):
         return 0, {}
 
 
-def find():
-    """Servrar som annonserar sig med mDNS (_xhu-server._tcp)."""
-    out, seen = [], set()
-    if shutil.which("avahi-browse"):
+def info(url, timeout=1.5):
+    st, j = call(url, "/api/info", timeout=timeout)
+    return j if st == 200 and j.get("kind") == "xhu-gaming-server" else None
+
+
+def local_nets():
+    """Hemnätverkets IPv4-nät (max /24 per nät, så sökningen går snabbt)."""
+    nets = []
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    if not out.strip():   # utan "ip": ta datorns adresser och anta /24 (vanligast hemma)
         try:
-            r = subprocess.run(["avahi-browse", "-rpt", "_xhu-server._tcp"], capture_output=True, text=True, timeout=8)
-            for line in r.stdout.splitlines():
-                p = line.split(";")
-                if len(p) >= 9 and p[0] == "=" and p[2] == "IPv4":
-                    url = f"http://{p[7]}:{p[8]}"
-                    if url not in seen:
-                        seen.add(url)
-                        out.append({"name": p[3].replace("\\032", " "), "url": url, "host": p[6]})
+            addrs = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout.split()
         except (OSError, subprocess.TimeoutExpired):
-            pass
-    if not out:   # utan avahi: prova standardnamnet
+            addrs = []
+        out = "\n".join(f"x inet {a}/24 scope global" for a in addrs if ":" not in a)
+    for line in out.splitlines():
+        m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/(\d+)", line)
+        if not m or re.search(r"\b(docker|podman|virbr|veth|tailscale|br-)", line):
+            continue
+        ip = ipaddress.ip_address(m.group(1))
+        if not ip.is_private:
+            continue
+        net = ipaddress.ip_network(f"{ip}/{max(int(m.group(2)), 24)}", strict=False)
+        if net not in nets:
+            nets.append(net)
+    return nets
+
+
+def scan(port=None):
+    """Reserv när mDNS inte svarar: frågar alla adresser i hemnätverket (tar ett par sekunder)."""
+    port = port or PORT
+    hosts = [str(h) for n in local_nets() for h in n.hosts()][:1024]
+    found = []
+
+    def probe(h):
         try:
-            ip = socket.gethostbyname("xhu-server.local")
-            out.append({"name": "xhu gaming server", "url": f"http://{ip}:8484", "host": "xhu-server.local"})
+            with socket.create_connection((h, port), timeout=0.35):
+                pass
+        except OSError:
+            return None
+        url = f"http://{h}:{port}"
+        j = info(url)
+        return {"name": j["name"], "url": url, "host": h, "id": j.get("id")} if j else None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=96) as ex:
+        for r in ex.map(probe, hosts):
+            if r:
+                found.append(r)
+    return found
+
+
+def mdns():
+    out, seen = [], set()
+    if not shutil.which("avahi-browse"):
+        return out
+    try:
+        r = subprocess.run(["avahi-browse", "-rpt", "_xhu-server._tcp"], capture_output=True, text=True, timeout=6)
+    except (OSError, subprocess.TimeoutExpired):
+        return out
+    for line in r.stdout.splitlines():
+        p = line.split(";")
+        if len(p) >= 9 and p[0] == "=" and p[2] == "IPv4":
+            url = f"http://{p[7]}:{p[8]}"
+            if url in seen:
+                continue
+            seen.add(url)
+            j = info(url)
+            if j:
+                out.append({"name": j["name"], "url": url, "host": p[6], "id": j.get("id")})
+    return out
+
+
+def find(deep=True):
+    """Hitta servrar: mDNS först, sedan xhu-server.local, sist en sökning i hemnätverket."""
+    found = mdns()
+    if not found:
+        try:
+            url = f"http://{socket.gethostbyname('xhu-server.local')}:{PORT}"
+            j = info(url)
+            if j:
+                found.append({"name": j["name"], "url": url, "host": "xhu-server.local", "id": j.get("id")})
         except OSError:
             pass
+    if not found and deep:
+        found = scan()
+    uniq = {}
+    for f in found:
+        uniq.setdefault(f.get("id") or f["url"], f)
+    return list(uniq.values())
+
+
+def relocate(cfg):
+    """Servern svarar inte på sin gamla adress: leta upp samma server (samma id) och spara nya adressen."""
+    sid = cfg.get("server_id")
+    for f in find():
+        if sid and f.get("id") == sid and f["url"] != cfg.get("url"):
+            cfg["url"] = f["url"]
+            save(cfg)
+            return True
+    return False
+
+
+def macs():
+    out = []
+    base = "/sys/class/net"
+    try:
+        for n in sorted(os.listdir(base)):
+            if n == "lo" or n.startswith(("docker", "veth", "virbr", "br-", "podman", "tailscale")):
+                continue
+            try:
+                m = open(os.path.join(base, n, "address")).read().strip().lower()
+            except OSError:
+                continue
+            if m and m != "00:00:00:00:00:00":
+                out.append(m)
+    except OSError:
+        pass
     return out
+
+
+def hello(cfg):
+    os_name = "xhu gaming OS"
+    try:
+        for line in open("/etc/os-release"):
+            if line.startswith("VERSION_ID="):
+                os_name += " " + line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return call(cfg["url"], "/api/hello", {"host": socket.gethostname(), "macs": macs(), "os": os_name},
+                token=cfg["token"], timeout=4)
+
+
+def write_state(**kw):
+    kw["updated"] = int(time.time())
+    try:
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        tmp = STATE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(kw, f)
+        os.replace(tmp, STATE)
+    except OSError:
+        pass
+
+
+def notify(title, body, action=None):
+    """Skrivbordsbesked. Med action: väntar på klick och returnerar True om knappen trycktes."""
+    if not shutil.which("notify-send"):
+        return False
+    cmd = ["notify-send", "-a", "xhu Server", "-i", "/usr/share/pixmaps/xhu-gaming-os.png", title, body]
+    if action:
+        cmd[1:1] = ["--action=go=" + action, "--wait"]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            return r.stdout.strip() == "go"
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    subprocess.run(cmd, capture_output=True)
+    return False
+
+
+def daemon():
+    """Håller kontakten med servern. Robust: tål att servern startar om, byter adress eller är borta en stund."""
+    fails, offline_since, told_offline, last_seen_new = 0, None, False, 0
+    while True:
+        cfg = load()
+        if not cfg:
+            write_state(state="oparad")
+            # säg till (en gång per server) när en ny xhu gaming server finns i nätverket
+            if time.time() - last_seen_new > 120:
+                last_seen_new = time.time()
+                try:
+                    ignored = json.load(open(DISMISSED))
+                except (OSError, ValueError):
+                    ignored = []
+                for f in find(deep=False):
+                    if f.get("id") and f["id"] not in ignored:
+                        ignored.append(f["id"])
+                        os.makedirs(os.path.dirname(DISMISSED), exist_ok=True)
+                        json.dump(ignored, open(DISMISSED, "w"))
+                        if notify("xhu gaming server hittad", f"{f['name']} finns i ditt nätverk. Vill du para ihop?", "Para ihop"):
+                            subprocess.Popen([sys.executable, os.path.abspath(__file__)], start_new_session=True)
+                        break
+            time.sleep(15)
+            continue
+        st, j = hello(cfg)
+        if st == 200:
+            if not cfg.get("server_id") and j.get("id"):
+                cfg["server_id"] = j["id"]
+                save(cfg)
+            if told_offline:
+                notify("xhu gaming server är tillbaka", f"{j.get('name', 'Servern')} svarar igen.")
+            fails, offline_since, told_offline = 0, None, False
+            write_state(state="ansluten", name=j.get("name"), url=cfg["url"], version=j.get("version"))
+            time.sleep(10)
+            continue
+        if st == 401:
+            write_state(state="borttagen")
+            notify("xhu gaming server", "Servern känner inte igen den här datorn längre. Öppna xhu Server och para ihop igen.")
+            forget()
+            continue
+        fails += 1
+        offline_since = offline_since or time.time()
+        write_state(state="söker", url=cfg["url"], since=int(offline_since))
+        if fails in (2, 6) or fails % 30 == 0:      # leta efter ny adress: snabbt först, sedan då och då
+            if relocate(cfg):
+                fails = 0
+                continue
+        if not told_offline and time.time() - offline_since > 90:
+            told_offline = True
+            notify("xhu gaming server svarar inte", "Jag letar efter den och säger till när den är tillbaka.")
+        time.sleep(5 if fails < 6 else 20)
 
 
 def normalize(addr):
@@ -260,7 +469,9 @@ def gui():
             return
         st, j = call(url, "/api/pair", {"code": code.text(), "device": socket.gethostname()})
         if st == 200 and j.get("token"):
-            save({"url": url, "token": j["token"], "id": j.get("id"), "name": j.get("name")})
+            save({"url": url, "token": j["token"], "id": j.get("id"), "name": j.get("name"),
+                  "server_id": j.get("server_id")})
+            subprocess.run(["systemctl", "--user", "restart", "xhu-server-link.service"], capture_output=True)
             code.clear()
             msg.setText("")
             show()
@@ -283,7 +494,9 @@ def gui():
             show()
             return
         if st != 200:
-            s_info.setText(f"Når inte servern just nu ({cfg['url']}).")
+            s_info.setText("Söker efter servern … (den kan ha fått ny adress)")
+            if relocate(cfg):
+                refresh()
             return
         s_name.setText(s.get("name", "xhu gaming server"))
         up = s.get("uptime", 0)
@@ -333,6 +546,8 @@ def main():
     if a and a[0] == "find":
         for s in find():
             print(f"{s['name']}  {s['url']}")
+    elif a and a[0] == "daemon":
+        daemon()
     elif a and a[0] == "status":
         cfg = load()
         if not cfg:
