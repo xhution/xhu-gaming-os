@@ -85,6 +85,8 @@ systemctl --global enable xhu-pt.service
 systemctl --global enable xhu-chat-setup.service
 systemctl --global enable xhu-wallpaper-watch.service
 systemctl --global enable xhu-server-link.service
+# xhu Server hittar servern direkt via mDNS (xhu-server.local)
+systemctl enable avahi-daemon.service || true
 dnf5 install -y python3-qrcode || true   # QR-koden i xhu Mobil
 # Startmenyn (GRUB) i xhu-stil + Windows i listan
 chmod 0755 /usr/libexec/xhu-grub-theme
