@@ -76,6 +76,8 @@ def apply(key, grid=False, wallpaper=True):
         wp = wallpaper_for(key, grid)
         if wp:
             subprocess.run(["plasma-apply-wallpaperimage", wp], capture_output=True)
+            os.makedirs(os.path.join(HOME, ".config/xhu"), exist_ok=True)
+            open(os.path.join(HOME, ".config/xhu/wallpaper"), "w").write(wp + "\n")
             kw("--file", "kscreenlockerrc", "--group", "Greeter", "--group", "Wallpaper", "--group",
                "org.kde.image", "--group", "General", "--key", "Image", "file://" + wp)
     # terminalen: egen kopia av xhu-profilen med rätt färgschema

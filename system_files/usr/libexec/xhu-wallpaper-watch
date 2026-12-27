@@ -1,0 +1,72 @@
+#!/usr/bin/python3
+"""Ser till att varje skärm har xhu-bakgrunden – även en skärm som kopplas in senare.
+
+Byter bara bakgrund på skärmar som har KDE:s/Bazzites standardbild.
+En bakgrund du själv har valt får vara kvar.
+"""
+import glob
+import os
+import shutil
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+SAVED = os.path.join(HOME, ".config/xhu/wallpaper")
+
+
+def xhu_wallpaper():
+    try:
+        p = open(SAVED, encoding="utf-8").read().strip()
+        if p and os.path.exists(p):
+            return p
+    except OSError:
+        pass
+    for size in ("3840x2160", "2560x1440", "1920x1080"):
+        p = f"/usr/share/wallpapers/xhu-gaming/contents/images/{size}.jpg"
+        if os.path.exists(p):
+            return p
+    hits = sorted(glob.glob("/usr/share/wallpapers/xhu-gaming/contents/images/*"))
+    return hits[-1] if hits else None
+
+
+JS = r"""
+var w = "file://%s";
+desktops().forEach(function (d) {
+  if (d.wallpaperPlugin != "org.kde.image") return;
+  d.currentConfigGroup = Array("Wallpaper", "org.kde.image", "General");
+  var i = String(d.readConfig("Image", ""));
+  if (i == "" || i.indexOf("/wallpapers/Next") >= 0 || i.indexOf("/wallpapers/Flow") >= 0 ||
+      i.toLowerCase().indexOf("bazzite") >= 0 || i.indexOf("/wallpapers/Mountain") >= 0) {
+    d.writeConfig("Image", w);
+  }
+});
+"""
+
+
+def fix():
+    wp = xhu_wallpaper()
+    if not wp:
+        return
+    for q in ("qdbus6", "qdbus", "qdbus-qt6"):
+        if shutil.which(q):
+            subprocess.run([q, "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript",
+                            JS % wp.replace('"', "")], capture_output=True)
+            return
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "once":
+        fix()
+        return
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtGui import QGuiApplication
+    app = QGuiApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    later = lambda ms=4000: QTimer.singleShot(ms, fix)
+    app.screenAdded.connect(lambda _s: later())
+    later(10000)   # efter inloggning, när skrivbordet är uppe
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

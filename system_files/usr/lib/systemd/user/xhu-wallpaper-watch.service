@@ -1,0 +1,13 @@
+[Unit]
+Description=xhu – samma bakgrund på alla skärmar
+After=plasma-plasmashell.service graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+TimeoutStopSec=5
+ExecStart=/usr/libexec/xhu-wallpaper-watch
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target
