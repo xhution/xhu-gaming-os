@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $Dir = Join-Path $env:ProgramData 'XHU\Brygga'
 $Cfg = Join-Path $Dir 'config.json'
 $Pending = Join-Path $Dir 'pending.json'
+$Done = Join-Path $Dir 'readesp-klar.txt'
 $Log = Join-Path $Dir 'brygga.log'
 $TaskEsp = 'XHU Brygga ESP'
 $TaskLinux = 'XHU Brygga till xhu'
@@ -94,6 +95,8 @@ if ($Uninstall) {
 
 if ($ReadEsp) {
   Log "ReadEsp: letar efter lappen från xhu gaming OS"
+  # en lapp gäller bara för den start den skrevs till – ta bort gamla rester
+  Remove-Item -Force -ErrorAction SilentlyContinue $Pending, $Done
   $found = $false
   $drive = $null
   try {
@@ -124,6 +127,7 @@ if ($ReadEsp) {
       if (-not $found) { Log "ReadEsp: ingen lapp på någon EFI-partition" }
     } catch { Log "ReadEsp (alla): $_" }
   }
+  Set-Content -Path $Done -Value ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
   exit 0
 }
 
@@ -131,8 +135,13 @@ if ($Launch) {
   $state = Join-Path $env:LOCALAPPDATA 'XHU\brygga-last.txt'
   New-Item -ItemType Directory -Force -Path (Split-Path $state) | Out-Null
   $last = 0; if (Test-Path $state) { $last = [int64]((Get-Content $state -Raw).Trim()) }
-  Log "Launch: väntar på lappen"
+  Log "Launch: väntar på att lappen ska hämtas"
+  # båda stegen startar vid inloggningen – lappen räknas bara om den hämtades nu, inte vid en tidigare start
+  $since = (Get-Date).AddSeconds(-60)
   for ($i = 0; $i -lt 120; $i++) {
+    $ready = (Test-Path $Done) -and ((Get-Item $Done).LastWriteTime -gt $since)
+    if (-not $ready) { Start-Sleep -Seconds 2; continue }
+    if (-not (Test-Path $Pending)) { Log "Launch: inget spel valt den här gången"; exit 0 }
     if (Test-Path $Pending) {
       try {
         $j = Get-Content $Pending -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -156,7 +165,7 @@ if ($Launch) {
     }
     Start-Sleep -Seconds 2
   }
-  Log "Launch: ingen lapp efter 4 minuter – inget spel att starta"
+  Log "Launch: lappen hämtades inte inom 4 minuter – inget spel startas"
   exit 0
 }
 
