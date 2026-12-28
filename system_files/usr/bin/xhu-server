@@ -18,6 +18,7 @@ Kopplingen är krypterad (TLS) och låst till serverns fingeravtryck från parni
 Filerna nås med SFTP och en egen nyckel – inget lösenord.
 """
 import hashlib
+import html
 import http.client
 import ssl
 import threading
@@ -799,7 +800,107 @@ def gui():
     apps_box = QVBoxLayout()
     apv.addLayout(apps_box)
     v2.addWidget(apc)
+    usc, usv = card()
+    usv.addWidget(lab("USB-DISKAR PÅ SERVERN", "lbl"))
+    usb_box = QVBoxLayout()
+    usv.addLayout(usb_box)
+    v2.addWidget(usc)
     upd_mode = {"apply": False}
+
+    def hsize(n):
+        n = float(n or 0)
+        for u in ("B", "KB", "MB", "GB", "TB"):
+            if n < 1000 or u == "TB":
+                return (f"{n:.0f} {u}" if n >= 100 or u == "B" else f"{n:.1f} {u}").replace(".", ",")
+            n /= 1000
+
+    def usb_action(vid, action, **extra):
+        st, j = scall(load(), "/api/usb", {"id": vid, "action": action, **extra}, timeout=8)
+        if st != 200:
+            QMessageBox.warning(w, "xhu Server", j.get("error") or "Det gick inte.")
+        QTimer.singleShot(700, load_usb)
+        QTimer.singleShot(2500, load_usb)
+
+    def usb_settings(v):
+        from PyQt6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit
+        dlg = QDialog(w)
+        dlg.setWindowTitle(f"Inställningar – {v['name']}")
+        fl = QFormLayout(dlg)
+        ne = QLineEdit(v["name"])
+        ne.setMaxLength(40)
+        au = QCheckBox("Montera automatiskt när den sätts i")
+        au.setChecked(bool(v["auto"]))
+        ro = QCheckBox("Skrivskyddad (bara läsa)")
+        ro.setChecked(bool(v["ro"]))
+        fl.addRow("Namn (mappen i Filer/USB)", ne)
+        fl.addRow(au)
+        fl.addRow(ro)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        fl.addRow(bb)
+        if dlg.exec():
+            usb_action(v["id"], "settings", name=ne.text(), auto=au.isChecked(), ro=ro.isChecked())
+
+    def load_usb():
+        cfg = load()
+        if not cfg:
+            return
+        st, j = scall(cfg, "/api/usb", timeout=6)
+        if st != 200:
+            usc.setVisible(False)    # äldre server utan USB-stöd
+            return
+        usc.setVisible(True)
+        while usb_box.count():
+            it = usb_box.takeAt(0)
+            if it.layout():
+                while it.layout().count():
+                    x = it.layout().takeAt(0)
+                    if x.widget():
+                        x.widget().deleteLater()
+            elif it.widget():
+                it.widget().deleteLater()
+        vols = [(d, v) for d in j.get("disks", []) for v in d["vols"]]
+        if not vols:
+            usb_box.addWidget(lab("Inga USB-diskar. Sätt i en disk i servern, så dyker den upp här och monteras själv.", "muted"))
+            return
+        for d, v in vols:
+            row = QHBoxLayout()
+            info = [d["model"], hsize(v["size"]), v["fstype"] + (" · skrivskyddad" if v["ro"] else "")]
+            if v["mounted"] and v.get("free") is not None:
+                info.append(hsize(v["free"]) + " ledigt")
+            txt = (f"<b>{html.escape(v['name'])}</b> <span style='color:{LIME if v['mounted'] else '#8a8a8a'}'>"
+                   f"{'● monterad' if v['mounted'] else '○ inte monterad'}</span><br>"
+                   f"<span style='color:#8a8a8a'>{html.escape(' · '.join(x for x in info if x))}</span>")
+            note = v.get("job") or v.get("msg") or ""
+            if note:
+                txt += f"<br><span style='color:#ffd666'>{html.escape(note)}</span>"
+            t = QLabel(txt)
+            t.setWordWrap(True)
+            row.addWidget(t, 1)
+            if not v["supported"]:
+                row.addWidget(lab("Krypterad – stöds inte" if v["fstype"] == "crypto_LUKS" else "Stöds inte", "muted"))
+            elif not v.get("job"):
+                if v["mounted"]:
+                    ob = QPushButton("Öppna")
+                    ob.clicked.connect(lambda _=False, pth=v["path"]: subprocess.Popen(
+                        ["xdg-open", "sftp://xhu-server/" + urllib.parse.quote(pth)], start_new_session=True))
+                    row.addWidget(ob)
+                    eb = QPushButton("Mata ut")
+                    eb.clicked.connect(lambda _=False, vid=v["id"]: usb_action(vid, "eject"))
+                    row.addWidget(eb)
+                else:
+                    mb = QPushButton("Montera")
+                    mb.clicked.connect(lambda _=False, vid=v["id"]: usb_action(vid, "mount"))
+                    row.addWidget(mb)
+                sb = QPushButton("⚙")
+                sb.setToolTip("Inställningar")
+                sb.setFixedWidth(40)
+                sb.clicked.connect(lambda _=False, vv=v: usb_settings(vv))
+                row.addWidget(sb)
+            usb_box.addLayout(row)
+        if any(v.get("job") for _, v in vols):
+            QTimer.singleShot(2000, load_usb)
 
     def app_action(aid, action, name):
         if action == "remove" and QMessageBox.question(w, "Ta bort", f"Ta bort {name}? Datan finns kvar på servern.") \
@@ -1082,6 +1183,7 @@ def gui():
             show_wol()
             QTimer.singleShot(300, show_update)
             QTimer.singleShot(500, load_apps)
+            QTimer.singleShot(700, load_usb)
         else:
             stack.setCurrentIndex(0)
             search()
@@ -1098,6 +1200,9 @@ def gui():
     web_b.clicked.connect(lambda: subprocess.Popen(["xdg-open", load().get("url", "")], start_new_session=True))
     timer = QTimer(w)
     timer.timeout.connect(lambda: stack.currentIndex() == 1 and refresh())
+    utimer = QTimer(w)
+    utimer.timeout.connect(lambda: stack.currentIndex() == 1 and load_usb())
+    utimer.start(8000)
     timer.start(5000)
     show()
     w.show()
