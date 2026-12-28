@@ -10,6 +10,9 @@
   xhu-server files      öppnar serverns filer i Dolphin
   xhu-server doctor     felsökning: kollar allt mellan den här datorn och servern och säger hur du rättar det
   xhu-server wol [on]   visar (eller slår på) att servern får väcka den här datorn
+  xhu-server clips      laddar upp nya klipp till servern nu (görs annars själv var 2:a minut)
+  xhu-server backup [now|full|list|restore DATUM]
+                        säkerhetskopia till servern (görs annars själv varje natt)
   xhu-server live [start|stop|status]
                         sänder skärmen och ljudet live till XHU Media Server på servern
                         (utan argument: slår på eller av)
@@ -387,7 +390,8 @@ def hello(cfg):
     except OSError:
         pass
     return scall(cfg, "/api/hello", {"host": socket.gethostname(), "macs": macs(), "os": os_name,
-                                     "wol": bool(wol_enabled())}, timeout=4)
+                                     "wol": bool(wol_enabled()), "game": current_game(),
+                                     "backup": backup_info() if sync_conf().get("backup") else None}, timeout=4)
 
 
 def write_state(**kw):
@@ -542,6 +546,338 @@ def doctor():
     return out
 
 
+# ---------------------------------------------------------------- spelläge, klipp och backup
+
+SYNC_CONF = os.path.join(HOME, ".config/xhu/server-sync.json")
+SYNC_STATE = os.path.join(HOME, ".local/state/xhu/server-sync.json")
+GAME_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "xhu-gamewatch", "game")
+BACKUP_CACHE = os.path.join(HOME, ".cache/xhu/backup")
+RESTORE_DIR = os.path.join(HOME, "xhu-återställning")
+CLIP_EXT = {".mp4", ".mkv", ".webm", ".json", ".jpg", ".png"}
+BACKUP_KEEP_DAYS = 35
+
+
+def sync_conf():
+    c = {"clips": True, "backup": True, "hold_notifications": True}
+    try:
+        c.update(json.load(open(SYNC_CONF)))
+    except (OSError, ValueError):
+        pass
+    return c
+
+
+def sync_conf_save(c):
+    os.makedirs(os.path.dirname(SYNC_CONF), exist_ok=True)
+    with open(SYNC_CONF, "w", encoding="utf-8") as f:
+        json.dump(c, f, indent=1)
+
+
+def sync_state():
+    try:
+        return json.load(open(SYNC_STATE))
+    except (OSError, ValueError):
+        return {}
+
+
+def sync_state_save(st):
+    os.makedirs(os.path.dirname(SYNC_STATE), exist_ok=True)
+    tmp = SYNC_STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+    os.replace(tmp, SYNC_STATE)
+
+
+def current_game():
+    try:
+        return open(GAME_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        return ""
+
+
+def host_dir():
+    return re.sub(r"[^\w.-]", "_", socket.gethostname()) or "speldator"
+
+
+def sftp_batch(lines, timeout=3600):
+    """Kör sftp-kommandon mot servern (Filer/ är startmappen). Rader som börjar med - får misslyckas."""
+    try:
+        r = subprocess.run(["sftp", "-q", "-F", os.path.join(SSH_DIR, "config"), "-b", "-", "xhu-server"],
+                           input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+
+
+def q(pth):
+    return json.dumps(pth, ensure_ascii=False)       # sftp förstår "…" med \\-escapes
+
+
+def mkdirs(remote):
+    out, cur = [], ""
+    for part in remote.strip("/").split("/"):
+        cur = f"{cur}/{part}" if cur else part
+        out.append("-mkdir " + q(cur))
+    return out
+
+
+def record_dir():
+    d = os.path.join(HOME, "Videos/xhu")
+    try:
+        for line in open(os.path.join(HOME, ".config/xhu/capture.conf"), encoding="utf-8"):
+            m = re.match(r'\s*XHU_RECORD_DIR=["\']?(.*?)["\']?\s*$', line)
+            if m and m.group(1):
+                d = os.path.expanduser(m.group(1).replace("$HOME", HOME))
+    except OSError:
+        pass
+    return d
+
+
+def clip_sync(force=False):
+    """Laddar upp nya klipp (och montage) till Filer/Klipp/<datorn> på servern. Returnerar antal filer."""
+    root = os.path.join(record_dir(), "Klipp")
+    if not os.path.isdir(root) or (current_game() and not force):
+        return 0
+    st = sync_state()
+    done = st.get("clips", {})
+    todo, total = [], 0
+    for dp, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "Matcher"]
+        for fn in files:
+            if fn.startswith(".") or os.path.splitext(fn)[1].lower() not in CLIP_EXT:
+                continue
+            full = os.path.join(dp, fn)
+            try:
+                s_ = os.stat(full)
+            except OSError:
+                continue
+            if time.time() - s_.st_mtime < 120:      # skrivs fortfarande
+                continue
+            rel = os.path.relpath(full, root)
+            if done.get(rel) == [s_.st_size, int(s_.st_mtime)]:
+                continue
+            todo.append((rel, full, s_))
+            total += s_.st_size
+            if total > 4 * 2**30:                   # max 4 GB per varv, resten nästa gång
+                break
+    if not todo:
+        return 0
+    base = f"Klipp/{host_dir()}"
+    mk = mkdirs(base)
+    for rel, _, _ in todo:
+        mk += mkdirs(os.path.dirname(f"{base}/{rel}"))
+    lines = list(dict.fromkeys(mk))
+    for rel, full, _ in todo:
+        lines.append(f"put -p {q(full)} {q(base + '/' + rel)}")
+    rc, out, err = sftp_batch(lines)
+    if rc != 0:
+        return -1
+    for rel, _, s_ in todo:
+        done[rel] = [s_.st_size, int(s_.st_mtime)]
+    st["clips"] = done
+    st["clips_last"] = int(time.time())
+    sync_state_save(st)
+    vids = [r for r, _, _ in todo if r.lower().endswith((".mp4", ".mkv", ".webm"))]
+    if vids:
+        if notify(f"✂ {len(vids)} {'klipp' if len(vids) == 1 else 'klipp'} på servern",
+                  f"I Filer/Klipp/{host_dir()} – och i XHU Media Server.", "Öppna"):
+            subprocess.Popen(["xdg-open", f"sftp://xhu-server/Filer/{urllib.parse.quote(base)}"], start_new_session=True)
+    return len(todo)
+
+
+def backup_sources():
+    """Det som säkerhetskopieras (relativt hemmappen): inställningar, sparfiler och dina egna mappar."""
+    out = [".config", ".local/share/Steam/userdata", ".local/share/applications", ".local/share/xhu",
+           ".local/share/kwalletd", ".local/share/konsole", ".local/share/user-places.xbel"]
+    for key, fb in (("DOCUMENTS", "Dokument"), ("PICTURES", "Bilder"), ("DESKTOP", "Skrivbord"), ("MUSIC", "Musik")):
+        d = ""
+        try:
+            d = subprocess.run(["xdg-user-dir", key], capture_output=True, text=True, timeout=3).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        d = d if d and d != HOME else os.path.join(HOME, fb)
+        if d.startswith(HOME + "/"):
+            out.append(os.path.relpath(d, HOME))
+    # sparfiler i Proton-spel (Windows-spel via Steam)
+    import glob as _g
+    for pfx in _g.glob(os.path.join(HOME, ".local/share/Steam/steamapps/compatdata/*/pfx/drive_c/users/steamuser")):
+        for sub in ("Documents", "Saved Games", "AppData/Roaming", "AppData/LocalLow"):
+            if os.path.isdir(os.path.join(pfx, sub)):
+                out.append(os.path.relpath(os.path.join(pfx, sub), HOME))
+    return [x for x in dict.fromkeys(out) if os.path.exists(os.path.join(HOME, x))]
+
+
+BACKUP_EXCLUDES = ["*/Cache", "*/cache", "*/Cache_Data", "*/GPUCache", "*/Code Cache", "*/ShaderCache",
+                   "*/shadercache", "*/DawnCache", "*/GrShaderCache", "*/Service Worker/CacheStorage",
+                   "*.sock", "*/Crash Reports", "*/crashpad", ".config/pulse", "*/Trash", "*.tmp",
+                   "*/node_modules", "*/.cache"]
+
+
+def backup_list():
+    """Säkerhetskopior på servern, nyast sist: [(namn, datum, typ)]."""
+    rc, out, err = sftp_batch([f"-ls -1 {q('Backup/' + host_dir())}"], 60)
+    names = sorted(x.strip().split("/")[-1] for x in out.splitlines()
+                   if re.search(r"\d{4}-\d\d-\d\d_\d{4}-(full|inkr)\.tar\.(zst|gz)$", x.strip()))
+    return [(n, n[:15], "full" if "-full." in n else "inkr") for n in names]
+
+
+def backup_run(force=False):
+    """En säkerhetskopia: hel en gång i veckan, annars bara det som ändrats. Returnerar (ok, text)."""
+    if current_game() and not force:
+        return False, "Väntar tills du har spelat klart"
+    st = sync_state()
+    os.makedirs(BACKUP_CACHE, exist_ok=True)
+    snar = os.path.join(BACKUP_CACHE, "senast.snar")
+    full = force == "full" or not os.path.exists(snar) or time.time() - st.get("backup_full", 0) > 6.5 * 86400
+    stamp = time.strftime("%Y-%m-%d_%H%M")
+    zst = shutil.which("zstd")
+    ext = "tar.zst" if zst else "tar.gz"
+    name = f"{stamp}-{'full' if full else 'inkr'}.{ext}"
+    arch = os.path.join(BACKUP_CACHE, name)
+    work_snar = os.path.join(BACKUP_CACHE, "pågår.snar")
+    if full:
+        try:
+            os.remove(work_snar)
+        except OSError:
+            pass
+    else:
+        shutil.copy(snar, work_snar)
+    srcs = backup_sources()
+    cmd = ["tar", "-C", HOME, "--listed-incremental=" + work_snar, "--warning=no-file-changed",
+           "--warning=no-file-removed", "--ignore-failed-read", "-cf", arch]
+    cmd[1:1] = ["-I", "zstd -T0 -3"] if zst else ["-z"]
+    for e in BACKUP_EXCLUDES:
+        cmd.insert(-2, "--exclude=" + e)
+    try:
+        r = subprocess.run(["nice", "-n", "15", "ionice", "-c3"] + cmd + srcs, capture_output=True, text=True, timeout=6 * 3600)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"Kunde inte packa: {e}"
+    if r.returncode not in (0, 1) or not os.path.exists(arch):
+        return False, "Kunde inte packa: " + (r.stderr.strip().splitlines() or ["okänt fel"])[-1][:120]
+    size = os.path.getsize(arch)
+    rdir = f"Backup/{host_dir()}"
+    rc, out, err = sftp_batch(mkdirs(rdir) + [f"put {q(arch)} {q(rdir + '/' + name)}"], 6 * 3600)
+    try:
+        os.remove(arch)
+    except OSError:
+        pass
+    if rc != 0:
+        return False, "Kunde inte ladda upp till servern"
+    os.replace(work_snar, snar)
+    st["backup_last"] = int(time.time())
+    st["backup_size"] = size
+    if full:
+        st["backup_full"] = int(time.time())
+    sync_state_save(st)
+    # rensa gamla: behåll 5 veckor, men aldrig den hela kopian som nyare bygger på
+    try:
+        items = backup_list()
+        cut = time.strftime("%Y-%m-%d", time.localtime(time.time() - BACKUP_KEEP_DAYS * 86400))
+        fulls = [n for n, d, t in items if t == "full"]
+        keep_from = next((n for n in reversed(fulls) if n[:10] <= cut), None)
+        old = [n for n, d, t in items if n[:10] < cut and (keep_from is None or n < keep_from)]
+        if old:
+            sftp_batch([f"-rm {q(rdir + '/' + n)}" for n in old], 300)
+    except Exception:  # noqa: BLE001
+        pass
+    return True, f"{'Hel' if full else 'Ändringar'} · {human(size)}"
+
+
+def backup_restore(upto):
+    """Packar upp läget vid en viss kopia i ~/xhu-återställning/<datum> (rör aldrig dina filer)."""
+    items = backup_list()
+    chosen = [n for n, d, t in items if n <= upto]
+    fulls = [n for n in chosen if "-full." in n]
+    if not fulls:
+        return False, "Hittar ingen hel säkerhetskopia att börja från"
+    chain = [n for n in chosen if n >= fulls[-1]]
+    dest = os.path.join(RESTORE_DIR, upto[:15])
+    os.makedirs(dest, exist_ok=True)
+    os.makedirs(BACKUP_CACHE, exist_ok=True)
+    rdir = f"Backup/{host_dir()}"
+    for n in chain:
+        loc = os.path.join(BACKUP_CACHE, "hämtad-" + n)
+        rc, out, err = sftp_batch([f"get {q(rdir + '/' + n)} {q(loc)}"], 6 * 3600)
+        if rc != 0:
+            return False, f"Kunde inte hämta {n}"
+        r = subprocess.run(["tar", "-a", "-C", dest, "--listed-incremental=/dev/null", "-xf", loc],
+                           capture_output=True, text=True)
+        try:
+            os.remove(loc)
+        except OSError:
+            pass
+        if r.returncode not in (0, 1):
+            return False, "Kunde inte packa upp: " + (r.stderr.strip().splitlines() or [""])[-1][:120]
+    return True, dest
+
+
+def on_ac():
+    import glob as _g
+    acs = _g.glob("/sys/class/power_supply/A*/online")
+    if not acs:
+        return True
+    try:
+        return any(open(a).read().strip() == "1" for a in acs)
+    except OSError:
+        return True
+
+
+def backup_due():
+    st = sync_state()
+    last = st.get("backup_last", 0)
+    h = time.localtime().tm_hour
+    return (time.time() - last > 20 * 3600 and 2 <= h < 7) or time.time() - last > 36 * 3600
+
+
+backup_status = {"running": False, "text": ""}
+
+
+def backup_info():
+    st = sync_state()
+    return {"time": st.get("backup_last", 0), "size": st.get("backup_size", 0),
+            "ok": not st.get("backup_error"), "msg": st.get("backup_error", "")}
+
+
+def sync_loop():
+    """Klipp var 2:a minut och backup en gång per natt – aldrig medan du spelar."""
+    time.sleep(60)
+    while True:
+        try:
+            cfg, c = load(), sync_conf()
+            if cfg and not current_game():
+                if c.get("clips"):
+                    clip_sync()
+                if c.get("backup") and backup_due() and on_ac() and not backup_status["running"]:
+                    backup_status.update(running=True, text="Säkerhetskopierar …")
+                    ok, msg = backup_run()
+                    st = sync_state()
+                    if ok:
+                        st.pop("backup_error", None)
+                    elif "spelat klart" not in msg:
+                        st["backup_error"] = msg
+                        st["backup_last_try"] = int(time.time())
+                        notify("Säkerhetskopian misslyckades", msg)
+                    sync_state_save(st)
+                    backup_status.update(running=False, text=msg)
+        except Exception as e:  # noqa: BLE001
+            print("sync:", e, flush=True)
+        time.sleep(120)
+
+
+
+held = []
+
+
+def flush_held():
+    if not held:
+        return
+    items, held[:] = list(held), []
+    if len(items) == 1:
+        notify(items[0].get("title", "xhu gaming server"), items[0].get("body", ""))
+    else:
+        notify(f"Medan du spelade: {len(items)} besked från servern",
+               "\n".join("• " + e.get("title", "") for e in items[:5]) + ("\n…" if len(items) > 5 else ""))
+
+
 def event_loop():
     """Serverns besked i realtid (väntar på servern i upp till 25 s per fråga)."""
     last = -1
@@ -560,6 +896,9 @@ def event_loop():
             for e in j.get("events", []):
                 if e.get("source") and e.get("source") == cfg.get("id"):
                     continue
+                if current_game() and sync_conf().get("hold_notifications") and e.get("kind") not in ("game",):
+                    held.append(e)          # spelläge: sparas tills du har spelat klart
+                    continue
                 notify(e.get("title", "xhu gaming server"), e.get("body", ""))
         last = j.get("last", last)
 
@@ -568,7 +907,10 @@ def daemon():
     """Håller kontakten med servern. Robust: tål att servern startar om, byter adress eller är borta en stund."""
     fails, offline_since, told_offline, last_seen_new, told_pin = 0, None, False, 0, False
     threading.Thread(target=event_loop, daemon=True).start()
+    threading.Thread(target=sync_loop, daemon=True).start()
     while True:
+        if not current_game():
+            flush_held()
         cfg = load()
         if not cfg:
             write_state(state="oparad")
@@ -670,6 +1012,10 @@ def gui():
       QProgressBar {{ background:#1b1b1b; border:0; border-radius:4px; height:8px; color:transparent; }}
       QProgressBar::chunk {{ background:{LIME}; border-radius:4px; }}
       QWidget#page {{ background:transparent; }}
+      QCheckBox {{ background:transparent; spacing:10px; padding:3px 0; }}
+      QCheckBox::indicator {{ width:18px; height:18px; border:1px solid #3a3a3a; border-radius:5px; background:#0f0f0f; }}
+      QCheckBox::indicator:checked {{ background:{LIME}; border-color:{LIME}; }}
+      QCheckBox::indicator:hover {{ border-color:{LIME}; }}
     """)
 
     def lab(t, obj=None):
@@ -805,6 +1151,126 @@ def gui():
     usb_box = QVBoxLayout()
     usv.addLayout(usb_box)
     v2.addWidget(usc)
+
+    # --- spelläge, klipp och backup ---
+    from PyQt6.QtWidgets import QCheckBox
+    syc, syv = card()
+    syv.addWidget(lab("KLIPP, SPELLÄGE OCH BACKUP", "lbl"))
+    sc = sync_conf()
+    cb_clips = QCheckBox("Ladda upp nya klipp till servern (Filer/Klipp) – aldrig medan du spelar")
+    cb_hold = QCheckBox("Spelläge: håll inne serverns notiser medan du spelar, visa dem efteråt")
+    cb_backup = QCheckBox("Säkerhetskopiera inställningar, sparfiler och dina mappar varje natt")
+    for cb, key in ((cb_clips, "clips"), (cb_hold, "hold_notifications"), (cb_backup, "backup")):
+        cb.setChecked(bool(sc.get(key)))
+        cb.toggled.connect(lambda on, k=key: sync_conf_save({**sync_conf(), k: on}))
+        syv.addWidget(cb)
+    sync_l = lab("", "muted")
+    sync_l.setWordWrap(True)
+    syv.addWidget(sync_l)
+    srow = QHBoxLayout()
+    b_clip = QPushButton("Ladda upp klipp nu")
+    b_bak = QPushButton("Säkerhetskopiera nu")
+    b_res = QPushButton("Återställ …")
+    for b_ in (b_clip, b_bak, b_res):
+        srow.addWidget(b_)
+    srow.addStretch(1)
+    syv.addLayout(srow)
+    v2.addWidget(syc)
+    bg = {"busy": ""}
+
+    def show_sync():
+        st = sync_state()
+        parts = []
+        if st.get("clips_last"):
+            parts.append("Klipp senast uppladdade " + time.strftime("%-d/%-m %H:%M", time.localtime(st["clips_last"])))
+        if bg["busy"]:
+            parts.append(bg["busy"])
+        elif st.get("backup_error"):
+            parts.append("⚠ Senaste backup misslyckades: " + st["backup_error"])
+        elif st.get("backup_last"):
+            parts.append("Backup senast " + time.strftime("%-d/%-m %H:%M", time.localtime(st["backup_last"]))
+                         + f" ({human(st.get('backup_size', 0))}) – sparas 5 veckor på servern")
+        else:
+            parts.append("Ingen backup än – första görs i natt, eller tryck Säkerhetskopiera nu.")
+        g = current_game()
+        if g:
+            parts.append(f"🎮 Spelläge: {g} – servern håller sig i bakgrunden")
+        sync_l.setText("\n".join(parts))
+        for b_ in (b_clip, b_bak, b_res):
+            b_.setEnabled(not bg["busy"])
+
+    def in_bg(label, fn, done):
+        bg["busy"] = label
+        show_sync()
+        res = {}
+
+        def work():
+            try:
+                res["r"] = fn()
+            except Exception as e:  # noqa: BLE001
+                res["r"] = (False, str(e))
+
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(500, poll)
+                return
+            bg["busy"] = ""
+            done(res.get("r"))
+            show_sync()
+        QTimer.singleShot(500, poll)
+
+    def do_clips():
+        in_bg("Laddar upp klipp …", lambda: clip_sync(force=True),
+              lambda n: QMessageBox.information(w, "Klipp", "Kunde inte ladda upp (svarar servern?)." if n is None or n < 0
+                                                else "Inga nya klipp." if n == 0 else f"{n} filer uppladdade till Filer/Klipp/{host_dir()}."))
+
+    def do_backup():
+        def run_():
+            ok, msg = backup_run(force=True)
+            st = sync_state()
+            if ok:
+                st.pop("backup_error", None)
+            else:
+                st["backup_error"] = msg
+            sync_state_save(st)
+            return ok, msg
+        in_bg("Säkerhetskopierar … (det kan ta en stund första gången)", run_,
+              lambda r: QMessageBox.information(w, "Backup", ("Klart: " if r and r[0] else "Misslyckades: ") + (r[1] if r else "")))
+
+    def do_restore():
+        from PyQt6.QtWidgets import QInputDialog
+        items = backup_list()
+        if not items:
+            QMessageBox.information(w, "Återställ", "Det finns inga säkerhetskopior på servern än.")
+            return
+        labels = []
+        for n, d, t in reversed(items):
+            when = time.strftime("%A %-d %B %H:%M", time.strptime(d, "%Y-%m-%d_%H%M"))
+            labels.append(f"{when}  ({'hel' if t == 'full' else 'ändringar'})")
+        choice, ok = QInputDialog.getItem(w, "Återställ", "Vilken dag vill du få tillbaka?\n"
+                                          f"Filerna packas upp i {RESTORE_DIR} – dina nuvarande filer rörs inte.",
+                                          labels, 0, False)
+        if not ok:
+            return
+        name = list(reversed(items))[labels.index(choice)][0]
+
+        def done(r):
+            if r and r[0]:
+                subprocess.Popen(["dolphin", r[1]], start_new_session=True)
+            else:
+                QMessageBox.warning(w, "Återställ", r[1] if r else "Det gick inte.")
+        in_bg("Hämtar och packar upp …", lambda: backup_restore(name), done)
+
+    b_clip.clicked.connect(do_clips)
+    b_bak.clicked.connect(do_backup)
+    b_res.clicked.connect(do_restore)
+    stimer = QTimer(w)
+    stimer.timeout.connect(show_sync)
+    stimer.start(5000)
+    show_sync()
     upd_mode = {"apply": False}
 
     def hsize(n):
@@ -1355,6 +1821,28 @@ def main():
             if not ok:
                 notify("xhu Live", msg)
                 sys.exit(1)
+    elif a and a[0] == "clips":
+        n = clip_sync(force=True)
+        print("Kunde inte ladda upp." if n < 0 else f"{n} filer uppladdade.")
+    elif a and a[0] == "backup":
+        sub = a[1] if len(a) > 1 else "now"
+        if sub == "list":
+            for n, d, t in backup_list():
+                print(f"{d}  {'hel' if t == 'full' else 'ändringar'}  {n}")
+        elif sub == "restore" and len(a) > 2:
+            ok, msg = backup_restore(a[2])
+            print(("Återställt i " if ok else "") + msg)
+            sys.exit(0 if ok else 1)
+        else:
+            ok, msg = backup_run(force="full" if sub == "full" else True)
+            st = sync_state()
+            if ok:
+                st.pop("backup_error", None)
+            else:
+                st["backup_error"] = msg
+            sync_state_save(st)
+            print(("Klart: " if ok else "Misslyckades: ") + msg)
+            sys.exit(0 if ok else 1)
     elif a and a[0] == "daemon":
         daemon()
     elif a and a[0] == "status":
