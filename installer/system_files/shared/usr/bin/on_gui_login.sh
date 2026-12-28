@@ -60,7 +60,7 @@ done
 
 # 4. Rätt version för grafikkortet
 image_name=$(sudo podman images --format '{{ index .Names 0 }}' 'xhu-gaming-os*' 2>/dev/null | head -n1)
-if lspci -nn | grep -E '\[03' | grep -qi nvidia && [[ "$image_name" != *-nvidia* ]]; then
+if [[ ! -f /etc/xhu-server-iso ]] && lspci -nn | grep -E '\[03' | grep -qi nvidia && [[ "$image_name" != *-nvidia* ]]; then
     if sv; then
         msg="Datorn har ett <b>Nvidia-grafikkort</b>, men det här är AMD/Intel-versionen av xhu gaming OS.\n\nLadda hellre ner <b>xhu-gaming-os-nvidia</b>, annars får du sämre prestanda i spel."
         b1="Installera ändå"; b2="Stäng av"
