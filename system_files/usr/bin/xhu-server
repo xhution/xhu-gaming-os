@@ -990,7 +990,7 @@ def human(n):
 
 
 def gui():
-    from PyQt6.QtCore import QThread, QTimer, pyqtSignal
+    from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
     from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
                                  QStackedWidget, QVBoxLayout, QWidget)
@@ -1308,6 +1308,142 @@ def gui():
         if dlg.exec():
             usb_action(v["id"], "settings", name=ne.text(), auto=au.isChecked(), ro=ro.isChecked())
 
+    plc, plv = card()
+    plv.addWidget(lab("DELAT LAGER PÅ SERVERN", "lbl"))
+    pool_txt = QLabel("")
+    pool_txt.setWordWrap(True)
+    pool_txt.setTextFormat(Qt.TextFormat.RichText)
+    plv.addWidget(pool_txt)
+    prow = QHBoxLayout()
+    pb_open = QPushButton("Öppna")
+    pb_edit, pb_sync, pb_fix, pb_off = (QPushButton("Ändra …"), QPushButton("Skydda nu"),
+                                        QPushButton("Återskapa raderade filer"), QPushButton("Stäng av"))
+    pb_open.clicked.connect(lambda: pstate["p"] and subprocess.Popen(
+        ["xdg-open", "sftp://xhu-server/" + urllib.parse.quote(pstate["p"]["path"])], start_new_session=True))
+    for b_ in (pb_open, pb_edit, pb_sync, pb_fix, pb_off):
+        prow.addWidget(b_)
+    prow.addStretch(1)
+    plv.addLayout(prow)
+    v2.insertWidget(v2.indexOf(usc), plc)
+    plc.setVisible(False)
+    pstate = {"p": None}
+
+    def pool_post(body):
+        st, jj = scall(load(), "/api/pool", body, timeout=15)
+        if st != 200:
+            QMessageBox.warning(w, "Delat lager", jj.get("error") or "Det gick inte.")
+            return False
+        if jj.get("message") and jj["message"] != "Sparat.":
+            QMessageBox.information(w, "Delat lager", jj["message"])
+        QTimer.singleShot(800, load_usb)
+        QTimer.singleShot(3000, load_usb)
+        return True
+
+    def pool_ui(p):
+        pstate["p"] = p
+        if not p:
+            plc.setVisible(False)
+            return
+        plc.setVisible(True)
+        e = html.escape
+        if not p["enabled"]:
+            pool_txt.setText(f"<span style='color:#8a8a8a'>Slå ihop USB-diskarna till en mapp, <b>{e(p['path'])}</b>. "
+                             "Ingenting formateras eller flyttas – filerna ligger kvar på sina diskar.</span>")
+            pb_edit.setText("Slå ihop diskar …")
+            pb_edit.setEnabled(len(p["candidates"]) >= 2)
+            for b_ in (pb_open, pb_sync, pb_fix, pb_off):
+                b_.setVisible(False)
+            return
+        pb_open.setVisible(p["mounted"])
+        pb_edit.setText("Ändra …")
+        pb_edit.setEnabled(not p["job"])
+        pr = p["parity"]
+        rows = [f"<b>{e(p['name'])}</b> <span style='color:{LIME if p['mounted'] else '#8a8a8a'}'>"
+                f"{'● på' if p['mounted'] else '○ väntar på diskarna'}</span> · {e(p['path'])} · "
+                f"{hsize(p['free'])} ledigt av {hsize(p['size'])} · {'skrivskyddat' if p['ro'] else 'skrivbart'}",
+                "<span style='color:#8a8a8a'>" + " · ".join(e(m["name"]) for m in p["members"]) + "</span>"]
+        if p["missing"]:
+            rows.append(f"<span style='color:#ffd666'>⚠ Saknas: {e(', '.join(p['missing']))}</span>")
+        if pr["enabled"]:
+            when = time.strftime("%-d/%-m %H:%M", time.localtime(pr["last"])) if pr["last"] else "räknas fram första gången"
+            rows.append(f"🛡 Skydd: {e(pr['disk_name'])} · " + (("senast " + when) if pr["last_ok"] or not pr["last"] else "misslyckades: " + e(pr["last_msg"])))
+        else:
+            rows.append("<span style='color:#8a8a8a'>🛡 Skydd: av</span>")
+        note = p.get("job") or p.get("msg")
+        if note:
+            rows.append(f"<span style='color:#ffd666'>{e(note)}</span>")
+        pool_txt.setText("<br>".join(rows))
+        pb_sync.setVisible(pr["enabled"]); pb_fix.setVisible(pr["enabled"]); pb_off.setVisible(True)
+        for b_ in (pb_sync, pb_fix, pb_off):
+            b_.setEnabled(not p["job"])
+
+    def pool_dialog():
+        from PyQt6.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QLineEdit, QVBoxLayout as VB
+        p = pstate["p"]
+        if not p:
+            return
+        dlg = QDialog(w)
+        dlg.setWindowTitle("Delat lager")
+        lay = VB(dlg)
+        lay.addWidget(lab("Namn på mappen", "muted"))
+        ne = QLineEdit(p["name"] or "Lager")
+        ne.setMaxLength(40)
+        lay.addWidget(ne)
+        lay.addWidget(lab("Diskar som slås ihop (inget formateras)", "muted"))
+        picks = []
+        for c in p["candidates"]:
+            cb = QCheckBox(f"{c['name']} · {c['fstype']} · {hsize(c['used'])} använt av {hsize(c['size'])}")
+            cb.setChecked(c["member"] or (not p["enabled"] and c["mounted"]))
+            lay.addWidget(cb)
+            picks.append((c, cb))
+        ro = QCheckBox("Skrivskyddat – inget i lagret kan ändras eller raderas (rekommenderas först)")
+        ro.setChecked(p["ro"] if p["enabled"] else True)
+        lay.addWidget(ro)
+        lay.addWidget(lab("Skydd mot trasig disk (valfritt)", "muted"))
+        pe = QCheckBox("Räkna fram reservdata varje natt 03:30")
+        pe.setChecked(p["parity"]["enabled"])
+        lay.addWidget(pe)
+        sel = QComboBox()
+        sel.addItem("Välj skyddsdisk …", "")
+        for c in p["candidates"]:
+            sel.addItem(f"{c['name']} – {hsize(c['free'])} ledigt", c["id"])
+            if c["id"] == p["parity"]["disk"]:
+                sel.setCurrentIndex(sel.count() - 1)
+        lay.addWidget(sel)
+        info = lab("Skyddsdisken behöver ledigt utrymme minst lika stort som det som ligger på den fullaste disken. "
+                   "Den ingår inte i lagret, men det som redan finns på den ligger kvar. Inget skrivs på de andra diskarna.", "muted")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+
+        def sync_():
+            sel.setEnabled(pe.isChecked())
+            for c, cb in picks:
+                cb.setEnabled(not (pe.isChecked() and sel.currentData() == c["id"]))
+        pe.toggled.connect(lambda _: sync_())
+        sel.currentIndexChanged.connect(lambda _: sync_())
+        sync_()
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        lay.addWidget(bb)
+        bb.rejected.connect(dlg.reject)
+
+        def save():
+            members = [c["id"] for c, cb in picks if cb.isChecked() and not (pe.isChecked() and sel.currentData() == c["id"])]
+            if pool_post({"action": "save", "enabled": True, "name": ne.text(), "members": members, "ro": ro.isChecked(),
+                          "parity": {"enabled": pe.isChecked(), "disk": sel.currentData() or ""}}):
+                dlg.accept()
+        bb.accepted.connect(save)
+        dlg.resize(560, dlg.sizeHint().height())
+        dlg.exec()
+
+    pb_edit.clicked.connect(pool_dialog)
+    pb_sync.clicked.connect(lambda: pool_post({"action": "sync"}))
+    pb_fix.clicked.connect(lambda: QMessageBox.question(w, "Återskapa raderade filer",
+        "Filer som har raderats eller försvunnit sedan skyddet uppdaterades senast återskapas. Inget annat ändras. Fortsätta?")
+        == QMessageBox.StandardButton.Yes and pool_post({"action": "fix"}))
+    pb_off.clicked.connect(lambda: QMessageBox.question(w, "Stäng av lagret",
+        "Lagret stängs av. Diskarna och alla filer finns kvar, var för sig i Filer/USB.")
+        == QMessageBox.StandardButton.Yes and pool_post({"action": "save", "enabled": False}))
+
     def load_usb():
         cfg = load()
         if not cfg:
@@ -1327,6 +1463,7 @@ def gui():
             elif it.widget():
                 it.widget().deleteLater()
         vols = [(d, v) for d in j.get("disks", []) for v in d["vols"]]
+        pool_ui(j.get("pool"))
         if not vols:
             usb_box.addWidget(lab("Inga USB-diskar. Sätt i en disk i servern, så dyker den upp här och monteras själv.", "muted"))
             return
