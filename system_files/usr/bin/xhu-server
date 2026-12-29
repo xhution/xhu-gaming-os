@@ -211,6 +211,148 @@ def add_place():
     return True
 
 
+# ---------- serverns delade mappar: i Dolphin, i alla filväljare och som en vanlig mapp ----------
+LOCAL_MNT = os.path.join(HOME, "xhu-server")          # hela Filer monterad med sshfs – fungerar i alla program
+GTK_BOOKMARKS = os.path.join(HOME, ".config/gtk-3.0/bookmarks")
+SHARES_STATE = os.path.join(HOME, ".config/xhu/shares.json")
+SHARE_TAG = "xhu-share"
+
+
+def local_mounted():
+    try:
+        for line in open("/proc/self/mounts"):
+            if line.split()[1] == LOCAL_MNT.replace(" ", "\\040"):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def local_mount(cfg):
+    """Monterar /Filer från servern i ~/xhu-server (sshfs). Utan sshfs används sftp:// i Dolphin i stället."""
+    if not cfg or not cfg.get("files") or not shutil.which("sshfs"):
+        return False
+    if local_mounted():
+        return True
+    os.makedirs(LOCAL_MNT, exist_ok=True)
+    try:
+        if os.listdir(LOCAL_MNT):
+            return False          # mappen används till annat – rör den inte
+    except OSError:
+        subprocess.run(["fusermount3", "-uz", LOCAL_MNT], capture_output=True)
+    r = subprocess.run(["sshfs", "xhu-server:/Filer", LOCAL_MNT, "-o",
+                        "reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,ConnectTimeout=5,idmap=user,"
+                        "dir_cache=yes,kernel_cache,auto_cache,noatime"], capture_output=True, text=True, timeout=30)
+    return r.returncode == 0 and local_mounted()
+
+
+def local_unmount():
+    if local_mounted():
+        subprocess.run(["fusermount3", "-uz", LOCAL_MNT], capture_output=True)
+    try:
+        os.rmdir(LOCAL_MNT)
+    except OSError:
+        pass
+
+
+def share_url(path, local):
+    sub = path[len("/Filer"):]
+    return ("file://" + urllib.parse.quote(LOCAL_MNT + sub)) if local else ("sftp://xhu-server" + urllib.parse.quote(path))
+
+
+def share_title(x):
+    return "xhu Server" if x["kind"] == "root" else f"xhu · {x['name']}" + (" (USB)" if x["kind"] == "usb" else "")
+
+
+def write_places(items):
+    """Dolphins sidopanel: våra platser märks med xhu-share och ersätts varje gång, inget annat rörs."""
+    try:
+        xml = open(PLACES, encoding="utf-8").read()
+    except OSError:
+        return
+    if "</xbel>" not in xml:
+        return
+    xml = re.sub(r' ?<bookmark href="[^"]*">(?:(?!</bookmark>).)*?<ID>' + SHARE_TAG + r'</ID>.*?</bookmark>\n?', "", xml, flags=re.S)
+    xml = re.sub(r' ?<bookmark href="' + re.escape(FILES_URL) + r'">.*?</bookmark>\n?', "", xml, flags=re.S)   # den gamla platsen
+    bms = ""
+    for url, title, icon in items:
+        bms += (f' <bookmark href="{html.escape(url, quote=True)}">\n  <title>{html.escape(title)}</title>\n  <info>\n'
+                f'   <metadata owner="http://freedesktop.org">\n    <bookmark:icon name="{icon}"/>\n   </metadata>\n'
+                f'   <metadata owner="http://www.kde.org">\n    <ID>{SHARE_TAG}</ID>\n   </metadata>\n  </info>\n </bookmark>\n')
+    xml = xml.replace("</xbel>", bms + "</xbel>", 1)
+    tmp = PLACES + ".xhu-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(xml)
+    os.replace(tmp, PLACES)
+
+
+def write_gtk_bookmarks(items):
+    """Filväljaren i GTK-program (Steam, Firefox, OBS …) visar också serverns mappar."""
+    try:
+        cur = open(GTK_BOOKMARKS, encoding="utf-8").read().splitlines()
+    except OSError:
+        cur = []
+    keep = [l for l in cur if not (l.startswith("sftp://xhu-server") or l.startswith("file://" + urllib.parse.quote(LOCAL_MNT)))]
+    new = keep + [f"{url} {title}" for url, title, _ in items]
+    if new != cur:
+        os.makedirs(os.path.dirname(GTK_BOOKMARKS), exist_ok=True)
+        with open(GTK_BOOKMARKS + ".tmp", "w", encoding="utf-8") as f:
+            f.write("\n".join(new) + "\n")
+        os.replace(GTK_BOOKMARKS + ".tmp", GTK_BOOKMARKS)
+
+
+def shares_sync(cfg, notify_new=True):
+    """Hämtar serverns delade mappar och gör dem lätta att nå. Svarar med listan (eller None)."""
+    st, j = scall(cfg, "/api/shares", timeout=6)
+    if st != 200:
+        return None
+    if not j.get("sftp") or not cfg.get("files"):
+        local_unmount()
+        write_places([])
+        write_gtk_bookmarks([])
+        return []
+    local = local_mount(cfg)
+    items = [(share_url(x["path"], local), share_title(x), x.get("icon") or "folder-network") for x in j["shares"]]
+    try:
+        old = json.load(open(SHARES_STATE))
+    except (OSError, ValueError):
+        old = None
+    names = [x["path"] for x in j["shares"]]
+    if old is None or old.get("items") != items:
+        write_places(items)
+        write_gtk_bookmarks(items)
+        if notify_new and old is not None:
+            for x in j["shares"]:
+                if x["path"] not in old.get("paths", []) and x["kind"] in ("usb", "pool", "folder"):
+                    notify("Ny mapp på servern", f"{share_title(x)} finns nu i Dolphin" + (f" och i {LOCAL_MNT}" if local else "") + ".")
+        os.makedirs(os.path.dirname(SHARES_STATE), exist_ok=True)
+        json.dump({"items": items, "paths": names}, open(SHARES_STATE, "w"))
+    return j["shares"]
+
+
+def shares_forget():
+    local_unmount()
+    write_places([])
+    write_gtk_bookmarks([])
+    try:
+        os.remove(SHARES_STATE)
+    except OSError:
+        pass
+
+
+def share_loop():
+    """Var 30:e sekund: nya USB-diskar, ett nytt lager eller en ny mapp syns direkt på speldatorn."""
+    time.sleep(8)
+    while True:
+        try:
+            cfg = load()
+            if cfg:
+                shares_sync(cfg)
+        except Exception as e:  # noqa: BLE001
+            print("shares:", e, flush=True)
+        time.sleep(30)
+
+
 def remove_place():
     try:
         xml = open(PLACES, encoding="utf-8").read()
@@ -931,6 +1073,7 @@ def daemon():
     fails, offline_since, told_offline, last_seen_new, told_pin = 0, None, False, 0, False
     threading.Thread(target=event_loop, daemon=True).start()
     threading.Thread(target=sync_loop, daemon=True).start()
+    threading.Thread(target=share_loop, daemon=True).start()
     while True:
         if not current_game():
             flush_held()
@@ -1190,7 +1333,7 @@ def gui():
     v2.addWidget(usc)
 
     # --- spelläge, klipp och backup ---
-    from PyQt6.QtWidgets import QCheckBox
+    from PyQt6.QtWidgets import QCheckBox, QGridLayout
     syc, syv = card()
     syv.addWidget(lab("KLIPP, SPELLÄGE OCH BACKUP", "lbl"))
     sc = sync_conf()
@@ -1345,6 +1488,45 @@ def gui():
         if dlg.exec():
             usb_action(v["id"], "settings", name=ne.text(), auto=au.isChecked(), ro=ro.isChecked())
 
+    # ---------- delade mappar ----------
+    dmc, dmv = card()
+    dmv.addWidget(lab("DELADE MAPPAR PÅ SERVERN", "lbl"))
+    dm_txt = lab("", "muted")
+    dm_txt.setWordWrap(True)
+    dmv.addWidget(dm_txt)
+    dm_grid = QGridLayout()
+    dmv.addLayout(dm_grid)
+    dmc.setVisible(False)
+    dm_state = {"key": None}
+
+    def load_shares():
+        cfg = load()
+        if not cfg:
+            return
+        lst = shares_sync(cfg, notify_new=False)
+        if lst is None:
+            return
+        dmc.setVisible(True)
+        local = local_mounted()
+        key = json.dumps([x["path"] for x in lst]) + str(local)
+        if key == dm_state["key"]:
+            return
+        dm_state["key"] = key
+        while dm_grid.count():
+            it = dm_grid.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not lst:
+            dm_txt.setText("Filer (SFTP) är avstängt på servern – slå på det under SSH och SFTP.")
+            return
+        dm_txt.setText((f"Finns i Dolphins sidopanel, i filväljaren i alla program och som mappen {LOCAL_MNT}." if local else
+                        "Finns i Dolphins sidopanel och i filväljaren i alla program."))
+        for i, x in enumerate(lst):
+            b_ = QPushButton(("🖴 " if x["kind"] == "usb" else "📁 ") + (x["name"] if x["kind"] != "root" else "Alla filer"))
+            b_.setToolTip(x["path"])
+            b_.clicked.connect(lambda _=False, u=share_url(x["path"], local): subprocess.Popen(["dolphin", u], start_new_session=True))
+            dm_grid.addWidget(b_, i // 3, i % 3)
+
     # ---------- SSH och SFTP ----------
     shc, shv = card()
     shv.addWidget(lab("SSH OCH SFTP PÅ SERVERN", "lbl"))
@@ -1456,6 +1638,7 @@ def gui():
     plv.addLayout(prow)
     v2.insertWidget(v2.indexOf(usc), plc)
     v2.insertWidget(v2.indexOf(usc), shc)
+    v2.insertWidget(v2.indexOf(plc), dmc)
     plc.setVisible(False)
     pstate = {"p": None}
 
@@ -1908,7 +2091,7 @@ def gui():
     web_b.setObjectName("primary")
     off_b = QPushButton("Koppla bort")
     files_b = QPushButton("Öppna filerna")
-    files_b.clicked.connect(lambda: subprocess.Popen(["dolphin", FILES_URL], start_new_session=True))
+    files_b.clicked.connect(lambda: subprocess.Popen(["dolphin", LOCAL_MNT if local_mounted() else FILES_URL], start_new_session=True))
     r2.addWidget(off_b)
     r2.addStretch(1)
     r2.addWidget(files_b)
@@ -2008,6 +2191,7 @@ def gui():
             scall(cfg, "/api/unpair", {"id": cfg.get("id")})
         forget()
         remove_place()
+        shares_forget()
         show()
 
     off_b.clicked.connect(unpair)
@@ -2018,6 +2202,8 @@ def gui():
     utimer.timeout.connect(lambda: stack.currentIndex() == 1 and load_usb())
     utimer.timeout.connect(lambda: stack.currentIndex() == 1 and load_ssh())
     QTimer.singleShot(1500, load_ssh)
+    QTimer.singleShot(1800, load_shares)
+    utimer.timeout.connect(lambda: stack.currentIndex() == 1 and load_shares())
     utimer.start(8000)
     vtimer = QTimer(w)   # visar även uppdateringar som startats från mobilen
     vtimer.timeout.connect(lambda: stack.currentIndex() == 1 and not upd_watch["on"] and show_update())
@@ -2159,7 +2345,7 @@ def main():
     elif a and a[0] == "send":
         sys.exit(0 if send_files(a[1:]) else 1)
     elif a and a[0] == "files":
-        subprocess.Popen(["dolphin", FILES_URL], start_new_session=True)
+        subprocess.Popen(["dolphin", LOCAL_MNT if local_mounted() else FILES_URL], start_new_session=True)
     elif a and a[0] == "live":
         sub = a[1] if len(a) > 1 else "toggle"
         if sub == "run":

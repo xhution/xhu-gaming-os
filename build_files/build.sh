@@ -26,6 +26,8 @@ chmod 0755 /usr/bin/xhu-ai-setup /usr/bin/xhu-claude-code-setup /usr/bin/xhu-fir
 dnf5 install -y python3-pyqt6
 # xhu Server: hitta servern i hemnätverket (mDNS)
 dnf5 install -y avahi-tools || echo "VARNING: avahi-tools saknas – xhu Server får skriva adressen själv"
+# serverns delade mappar som en vanlig mapp (~/xhu-server) i alla program
+dnf5 install -y fuse-sshfs || echo "VARNING: sshfs saknas – serverns mappar nås via sftp:// i Dolphin"
 dnf5 install -y rsms-inter-fonts || echo "VARNING: Inter-typsnittet kunde inte installeras – guiden använder systemets typsnitt" 
 mkdir -p /usr/share/ublue-os/just
 cat /usr/share/xhu-gaming-os/xhu.just >> /usr/share/ublue-os/just/60-custom.just
