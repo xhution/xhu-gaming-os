@@ -1549,6 +1549,8 @@ def gui():
             if len(short) > 60:
                 short = short[:57].rstrip() + "…"
             txt += f"<br><span style='color:#8a8a8a'>{a['job'] or a.get('status') or short}</span>"
+            if a["installed"] and a.get("data_app"):
+                txt += f"<br><span style='color:#6a6a6a'>💾 {html.escape(a.get('place_name') or 'den inbyggda disken') if a.get('place') else 'Inbyggda disken'}</span>"
             row.addWidget(lab(txt), 1)
             if not a["job"]:
                 if not a["installed"]:
@@ -1589,7 +1591,7 @@ def gui():
                             scall(load(), "/api/apps", {"id": i, "action": "cmd", "cmd": cid}, timeout=8),
                             QTimer.singleShot(500, load_apps)))
                         row.addWidget(b3)
-                    if a["settings"]:
+                    if a["settings"] or a.get("data_app"):
                         b2 = QPushButton("Inställningar …")
                         b2.clicked.connect(lambda _=False: subprocess.Popen(["xdg-open", load()["url"] + "/#appar"], start_new_session=True))
                         row.addWidget(b2)
