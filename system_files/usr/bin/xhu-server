@@ -1127,6 +1127,16 @@ def gui():
     urow.addWidget(upd_l, 1)
     urow.addWidget(upd_b)
     acv.addLayout(urow)
+    upd_pb = QProgressBar()
+    upd_pb.setRange(0, 100)
+    upd_pb.setTextVisible(False)
+    upd_pb.setFixedHeight(10)
+    upd_pb.hide()
+    upd_pl = lab("", "muted")
+    upd_pl.hide()
+    acv.addWidget(upd_pb)
+    acv.addWidget(upd_pl)
+    upd_watch = {"on": False, "down": 0}
     prow = QHBoxLayout()
     reb_b = QPushButton("Starta om servern")
     off2_b = QPushButton("Stäng av servern")
@@ -1602,22 +1612,60 @@ def gui():
                 name_e.clear()
                 refresh()
 
+    def eta_txt(sec):
+        if sec is None:
+            return ""
+        return "under en minut kvar" if sec < 60 else f"cirka {round(sec / 60)} min kvar"
+
+    def show_prog(p):
+        if not p or (not p.get("active") and not p.get("error") and not upd_watch["on"]):
+            upd_pb.hide()
+            upd_pl.hide()
+            return
+        upd_pb.show()
+        upd_pl.show()
+        upd_pb.setValue(100 if p.get("error") else int(p.get("pct") or 0))
+        if p.get("error"):
+            upd_pl.setText("Uppdateringen misslyckades: " + p["error"])
+        else:
+            parts = [f"{p.get('phase') or 'Förbereder'} – {int(p.get('pct') or 0)} %", p.get("detail") or "", eta_txt(p.get("eta"))]
+            upd_pl.setText(" · ".join(x for x in parts if x))
+
     def show_update(force=False):
         cfg = load()
         if not cfg:
             return
         st, u = scall(cfg, "/api/update" + ("?refresh=1" if force else ""), timeout=6)
         if st != 200:
-            upd_l.setText("Uppdateringar: servern svarar inte")
+            if upd_watch["on"]:   # servern startar om efter uppdateringen
+                upd_watch["down"] += 1
+                show_prog({"active": True, "phase": "Startar om", "pct": 100, "detail": "servern kommer tillbaka om en stund"})
+                QTimer.singleShot(3000, show_update)
+            else:
+                upd_l.setText("Uppdateringar: servern svarar inte")
             return
+        p = u.get("progress") or {}
+        if upd_watch["on"] and upd_watch["down"] and not p.get("active"):
+            upd_watch.update(on=False, down=0)
+            show_prog({"active": False, "phase": "Klart", "pct": 100, "detail": f"servern kör nu version {u.get('version') or 'senaste'}"})
+            notify("xhu Server", "Servern är uppdaterad.")
+            QTimer.singleShot(15000, lambda: (upd_pb.hide(), upd_pl.hide()))
+        else:
+            show_prog(p)
+        if p.get("active"):
+            upd_watch["on"] = True
         ver = (f"version {u['version']} · " if u.get("version") else "")
-        upd_l.setText(f"Uppdateringar: {ver}{'kontrollerar …' if u.get('running') else u.get('text', '')}")
-        upd_mode["apply"] = bool(u.get("available"))
-        upd_b.setText("Uppdatera nu" if upd_mode["apply"] else "Sök uppdatering")
+        txt = "uppdaterar – stäng inte av servern" if p.get("active") else ("kontrollerar …" if u.get("running") else u.get("text", ""))
+        upd_l.setText(f"Uppdateringar: {ver}{txt}")
+        upd_mode["apply"] = bool(u.get("available")) and not p.get("active")
+        upd_b.setEnabled(not p.get("active"))
+        upd_b.setText("Uppdaterar …" if p.get("active") else "Uppdatera nu" if upd_mode["apply"] else "Sök uppdatering")
         upd_b.setObjectName("primary" if upd_mode["apply"] else "")
         upd_b.style().unpolish(upd_b)
         upd_b.style().polish(upd_b)
-        if u.get("running"):
+        if p.get("active") or upd_watch["on"]:
+            QTimer.singleShot(2000, show_update)
+        elif u.get("running"):
             QTimer.singleShot(4000, show_update)
 
     def do_update():
@@ -1625,7 +1673,9 @@ def gui():
             if QMessageBox.question(w, "Uppdatera servern", "Uppdatera servern nu? Den startar om av sig själv när den är klar.") \
                     == QMessageBox.StandardButton.Yes:
                 admin("update")
-                upd_l.setText("Uppdaterar … servern startar om när den är klar.")
+                upd_watch["on"] = True
+                show_prog({"active": True, "phase": "Förbereder", "pct": 0})
+                QTimer.singleShot(1000, show_update)
         else:
             upd_l.setText("Uppdateringar: kontrollerar …")
             show_update(True)
@@ -1806,6 +1856,9 @@ def gui():
     utimer = QTimer(w)
     utimer.timeout.connect(lambda: stack.currentIndex() == 1 and load_usb())
     utimer.start(8000)
+    vtimer = QTimer(w)   # visar även uppdateringar som startats från mobilen
+    vtimer.timeout.connect(lambda: stack.currentIndex() == 1 and not upd_watch["on"] and show_update())
+    vtimer.start(8000)
     timer.start(5000)
     show()
     w.show()
