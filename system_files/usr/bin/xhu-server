@@ -1564,6 +1564,11 @@ def gui():
                         b.setObjectName("primary")
                         b.clicked.connect(lambda _=False, u=a["open"]: subprocess.Popen(["xdg-open", u], start_new_session=True))
                         row.addWidget(b)
+                    if a["state"] == "på" and a.get("panel"):
+                        bp = QPushButton("CS2-panel")
+                        bp.setObjectName("primary")
+                        bp.clicked.connect(lambda _=False, u=a["panel"]: subprocess.Popen(["xdg-open", u], start_new_session=True))
+                        row.addWidget(bp)
                     if a["state"] == "på" and (a.get("client") or {}).get("live_ingest"):
                         lb = QPushButton("■ Stoppa live" if live_pid() else "● Sänd live")
                         lb.setToolTip("Sänd skärmen och ljudet till XHU Media Server – titta i TV:n, mobilen eller på " + a["client"]["live_view"])
