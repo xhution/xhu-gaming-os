@@ -1176,6 +1176,11 @@ def gui():
       QPushButton {{ background:#1b1b1b; border:1px solid #2c2c2c; border-radius:10px; padding:9px 14px; font-weight:700; }}
       QPushButton:hover {{ border-color:{LIME}; }}
       QPushButton#primary {{ background:{LIME}; color:#000; border:0; }}
+      QScrollArea {{ background:transparent; border:0; }}
+      QScrollBar:vertical {{ background:transparent; width:10px; margin:2px; }}
+      QScrollBar::handle:vertical {{ background:#3a3a3a; border-radius:4px; min-height:40px; }}
+      QScrollBar::handle:vertical:hover {{ background:{LIME}; }}
+      QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical, QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ height:0; background:none; }}
       QLineEdit {{ background:#0f0f0f; border:1px solid #2c2c2c; border-radius:10px; padding:9px 10px; }}
       QLineEdit#code {{ font-size:26px; font-weight:900; letter-spacing:6px; }}
       QLineEdit:focus {{ border-color:{LIME}; }}
@@ -2098,7 +2103,25 @@ def gui():
     r2.addWidget(web_b)
     v2.addLayout(r2)
     v2.addStretch(1)
-    stack.addWidget(p2)
+    # hela sidan går att scrolla – den är längre än skärmen nu när det finns fler kort
+    from PyQt6.QtWidgets import QScrollArea as _QSA, QFrame as _QF
+    p2_scroll = _QSA()
+    p2_scroll.setWidgetResizable(True)
+    p2_scroll.setFrameShape(_QF.Shape.NoFrame)
+    p2_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    p2_scroll.setWidget(p2)
+    p2_scroll.viewport().setObjectName("page")
+    v2.setContentsMargins(0, 10, 14, 0)          # plats för scrollbaren
+    stack.addWidget(p2_scroll)
+
+    def fit_width():
+        # korten kan bli bredare när appar och knappar laddas – låt fönstret växa på bredden, scrolla på höjden
+        need = p2.minimumSizeHint().width() + 18
+        if need > p2_scroll.minimumWidth():
+            p2_scroll.setMinimumWidth(need)
+    fit_t = QTimer(w)
+    fit_t.timeout.connect(fit_width)
+    fit_t.start(1500)
 
     found = []
 
