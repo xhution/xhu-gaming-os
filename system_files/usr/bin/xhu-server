@@ -164,6 +164,12 @@ def write_ssh(cfg):
              f"    IdentityFile {SSH_KEY}\n    IdentitiesOnly yes\n    HostKeyAlias xhu-server\n"
              f"    UserKnownHostsFile {SSH_KNOWN}\n"
              f"    StrictHostKeyChecking {'yes' if cfg.get('ssh_host_key') else 'accept-new'}\n"
+             f"    ServerAliveInterval 15\n    ConnectTimeout 5\n\n"
+             f"# Terminalen på servern (om den här datorn fått lov): ssh xhu-terminal\n"
+             f"Host xhu-terminal\n    HostName {host}\n    Port {int(cfg.get('ssh_port') or 22)}\n    User xhu\n"
+             f"    IdentityFile {SSH_KEY}\n    IdentitiesOnly yes\n    HostKeyAlias xhu-server\n"
+             f"    UserKnownHostsFile {SSH_KNOWN}\n"
+             f"    StrictHostKeyChecking {'yes' if cfg.get('ssh_host_key') else 'accept-new'}\n"
              f"    ServerAliveInterval 15\n    ConnectTimeout 5\n")
     with open(SSH_CONF, "w", encoding="utf-8") as f:
         f.write(block)
@@ -911,6 +917,8 @@ def event_loop():
             for e in j.get("events", []):
                 if e.get("source") and e.get("source") == cfg.get("id"):
                     continue
+                if e.get("kind") == "ssh-cmd":     # kommandon i terminalen syns på serverns skärm och i SSH-rutan, inte som notiser
+                    continue
                 if current_game() and sync_conf().get("hold_notifications") and e.get("kind") not in ("game",):
                     held.append(e)          # spelläge: sparas tills du har spelat klart
                     continue
@@ -1337,6 +1345,99 @@ def gui():
         if dlg.exec():
             usb_action(v["id"], "settings", name=ne.text(), auto=au.isChecked(), ro=ro.isChecked())
 
+    # ---------- SSH och SFTP ----------
+    shc, shv = card()
+    shv.addWidget(lab("SSH OCH SFTP PÅ SERVERN", "lbl"))
+    ssh_txt = QLabel("")
+    ssh_txt.setWordWrap(True)
+    ssh_txt.setTextFormat(Qt.TextFormat.RichText)
+    shv.addWidget(ssh_txt)
+    srow = QHBoxLayout()
+    sb_term, sb_sftp, sb_shell, sb_me, sb_kick = (QPushButton("Öppna terminal"), QPushButton("Filer"), QPushButton("Terminal"),
+                                                  QPushButton("Den här datorn"), QPushButton("Koppla från …"))
+    sb_term.setObjectName("primary")
+    for b_ in (sb_term, sb_sftp, sb_shell, sb_me, sb_kick):
+        srow.addWidget(b_)
+    srow.addStretch(1)
+    shv.addLayout(srow)
+    sstate = {"j": None}
+
+    def ssh_post(body):
+        st, jj = scall(load(), "/api/admin", body, timeout=12)
+        if st != 200:
+            QMessageBox.warning(w, "SSH och SFTP", jj.get("error") or "Det gick inte.")
+            return
+        ssh_ui(jj)
+
+    def ssh_ui(j):
+        sstate["j"] = j
+        if not j:
+            return
+        e = html.escape
+        me = next((d for d in j["devices"] if d["id"] == (load() or {}).get("id")), None)
+        lines = [f"Filer (SFTP): <b style='color:{LIME if j['sftp'] else '#8a8a8a'}'>{'på' if j['sftp'] else 'av'}</b> &nbsp; "
+                 f"Terminal (SSH): <b style='color:{LIME if j['shell'] else '#8a8a8a'}'>{'på' if j['shell'] else 'av'}</b>"]
+        if j["sessions"]:
+            lines.append("<br>Anslutna nu: " + ", ".join(f"<b>{e(x['device'])}</b> ({e(x['kind'])})" for x in j["sessions"]))
+        cmds = [x for x in j.get("recent", []) if x.get("kind") == "ssh-cmd"][:3]
+        for c in cmds:
+            lines.append(f"<br><span style='color:#8a8a8a'>{e(c['title'])}:</span> <code style='color:{LIME}'>{e(c['body'])}</code>")
+        if j["shell"] and me and not me["shell"]:
+            lines.append("<br><span style='color:#8a8a8a'>Den här datorn får inte använda terminalen än – tryck på Den här datorn.</span>")
+        ssh_txt.setText("".join(lines))
+        sb_sftp.setText("Filer: på" if j["sftp"] else "Filer: av")
+        sb_shell.setText("Terminal: på" if j["shell"] else "Terminal: av")
+        sb_me.setText("Den här datorn: " + ("får" if me and me["shell"] else "får inte"))
+        sb_me.setEnabled(bool(me and me["has_key"]))
+        sb_term.setEnabled(bool(j["shell"] and me and me["shell"]))
+        sb_kick.setEnabled(bool(j["sessions"]))
+
+    def load_ssh():
+        cfg = load()
+        if not cfg:
+            return
+        st, j = scall(cfg, "/api/ssh", timeout=6)
+        if st == 200:
+            shc.setVisible(True)
+            ssh_ui(j)
+        else:
+            shc.setVisible(False)
+
+    def ssh_terminal():
+        term = next((t for t in ("konsole", "ptyxis", "gnome-terminal", "kitty", "alacritty", "xterm") if shutil.which(t)), None)
+        if not term:
+            QMessageBox.information(w, "Terminal", "Ingen terminal hittades. Skriv: ssh xhu-terminal")
+            return
+        args = {"konsole": ["konsole", "-e", "ssh", "xhu-terminal"], "ptyxis": ["ptyxis", "--", "ssh", "xhu-terminal"],
+                "gnome-terminal": ["gnome-terminal", "--", "ssh", "xhu-terminal"]}.get(term, [term, "-e", "ssh", "xhu-terminal"])
+        cfg = load()
+        if cfg:
+            write_ssh(cfg)
+        subprocess.Popen(args, start_new_session=True)
+
+    def ssh_kick_dialog():
+        from PyQt6.QtWidgets import QInputDialog
+        j = sstate["j"] or {}
+        items = [f"{x['device']} – {x['kind']} ({x['ip']})" for x in j.get("sessions", [])]
+        if not items:
+            return
+        it, ok = QInputDialog.getItem(w, "Koppla från", "Vem ska kopplas från?", items, 0, False)
+        if ok:
+            ssh_post({"action": "ssh_kick", "id": j["sessions"][items.index(it)]["id"]})
+
+    def ssh_me():
+        j = sstate["j"] or {}
+        me = next((d for d in j.get("devices", []) if d["id"] == (load() or {}).get("id")), None)
+        if me:
+            ssh_post({"action": "ssh_device", "device": me["id"], "shell": not me["shell"]})
+
+    sb_term.clicked.connect(ssh_terminal)
+    sb_sftp.clicked.connect(lambda: sstate["j"] and ssh_post({"action": "ssh_set", "sftp": not sstate["j"]["sftp"]}))
+    sb_shell.clicked.connect(lambda: sstate["j"] and ssh_post({"action": "ssh_set", "shell": not sstate["j"]["shell"]}))
+    sb_me.clicked.connect(ssh_me)
+    sb_kick.clicked.connect(ssh_kick_dialog)
+    shc.setVisible(False)
+
     plc, plv = card()
     plv.addWidget(lab("DELAT LAGER PÅ SERVERN", "lbl"))
     pool_txt = QLabel("")
@@ -1354,6 +1455,7 @@ def gui():
     prow.addStretch(1)
     plv.addLayout(prow)
     v2.insertWidget(v2.indexOf(usc), plc)
+    v2.insertWidget(v2.indexOf(usc), shc)
     plc.setVisible(False)
     pstate = {"p": None}
 
@@ -1914,6 +2016,8 @@ def gui():
     timer.timeout.connect(lambda: stack.currentIndex() == 1 and refresh())
     utimer = QTimer(w)
     utimer.timeout.connect(lambda: stack.currentIndex() == 1 and load_usb())
+    utimer.timeout.connect(lambda: stack.currentIndex() == 1 and load_ssh())
+    QTimer.singleShot(1500, load_ssh)
     utimer.start(8000)
     vtimer = QTimer(w)   # visar även uppdateringar som startats från mobilen
     vtimer.timeout.connect(lambda: stack.currentIndex() == 1 and not upd_watch["on"] and show_update())
