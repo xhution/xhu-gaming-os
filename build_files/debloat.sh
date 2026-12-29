@@ -46,8 +46,9 @@ MASK_UNITS=(
   pcscd.service pcscd.socket
   smartd.service mdmonitor.service raid-check.timer
   abrtd.service abrt-journal-core.service abrt-oops.service abrt-xorg.service
-  tailscaled.service
 )
+# tailscaled maskas inte längre – xhu Server slår på den för fjärråtkomst till servern
+systemctl disable tailscaled.service >/dev/null 2>&1 || true
 for u in "${MASK_UNITS[@]}"; do
   if [ -e "/usr/lib/systemd/system/$u" ] || [ -e "/etc/systemd/system/$u" ]; then
     systemctl mask "$u" >/dev/null 2>&1 && echo "  avstängd: $u"

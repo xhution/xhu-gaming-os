@@ -22,6 +22,8 @@ Filerna nås med SFTP och en egen nyckel – inget lösenord.
 """
 import hashlib
 import html
+import shlex
+import getpass
 import http.client
 import ssl
 import threading
@@ -351,11 +353,24 @@ def find(deep=True):
 
 
 def relocate(cfg):
-    """Servern svarar inte på sin gamla adress: leta upp samma server (samma id) och spara nya adressen."""
+    """Servern svarar inte på sin gamla adress: leta upp samma server (samma id) och spara nya adressen.
+    Hemma: hemnätverket. Borta: serverns Tailscale-adress (fingeravtrycket kontrolleras som vanligt)."""
     sid = cfg.get("server_id")
     for f in find():
         if sid and f.get("id") == sid and f["url"] != cfg.get("url"):
             cfg["url"] = f["url"]
+            save(cfg)
+            if cfg.get("files"):
+                write_ssh(cfg)
+            return True
+    cands = [f"http://{ip}:8484" for ip in cfg.get("lan", [])] + ([f"http://{cfg['remote_ip']}:8484"] if cfg.get("remote_ip") else [])
+    for url in cands:
+        if url == cfg.get("url"):
+            continue
+        test = dict(cfg, url=url)
+        st, j = scall(test, "/api/info", timeout=4, retries=0)
+        if st == 200 and (not sid or j.get("id") == sid):
+            cfg["url"] = url
             save(cfg)
             if cfg.get("files"):
                 write_ssh(cfg)
@@ -945,6 +960,10 @@ def daemon():
         if st == 200:
             if not cfg.get("server_id") and j.get("id"):
                 cfg["server_id"] = j["id"]
+                save(cfg)
+            rem = (j.get("remote") or {}).get("ip") or ""
+            if rem != cfg.get("remote_ip", "") or j.get("lan", []) != cfg.get("lan", []):
+                cfg["remote_ip"], cfg["lan"] = rem, j.get("lan", [])   # för att nå servern utanför hemmet (Tailscale)
                 save(cfg)
             if told_offline:
                 notify("xhu gaming server är tillbaka", f"{j.get('name', 'Servern')} svarar igen.")
@@ -1746,7 +1765,40 @@ def gui():
     off2_b.clicked.connect(lambda: do_power("poweroff", "Stänga av servern? Du måste trycka på strömknappen för att starta den igen."))
     wol_b.clicked.connect(do_wol)
 
+    def do_remote():
+        """Tailscale på speldatorn, så att den når servern även utanför hemmet."""
+        if not shutil.which("tailscale"):
+            QMessageBox.information(w, "Fjärråtkomst", "Tailscale finns inte på den här datorn.")
+            return
+        rc = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True)
+        try:
+            bs = json.loads(rc.stdout or "{}").get("BackendState", "")
+        except ValueError:
+            bs = ""
+        if bs == "Running":
+            QMessageBox.information(w, "Fjärråtkomst", "Tailscale är redan på. Speldatorn byter själv till serverns Tailscale-adress när den är borta.")
+            return
+        if QMessageBox.question(w, "Fjärråtkomst", "Slå på Tailscale på den här datorn? Du loggar in med samma konto som på servern. "
+                                "Lösenordet för datorn behövs en gång.") != QMessageBox.StandardButton.Yes:
+            return
+        user = os.environ.get("USER") or getpass.getuser()
+        def work():
+            pr = subprocess.Popen(["pkexec", "sh", "-c", "systemctl unmask tailscaled.service; systemctl enable --now tailscaled.service && "
+                                   f"tailscale up --accept-dns=false --operator={shlex.quote(user)} --timeout=15m"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for line in pr.stdout:
+                m = re.search(r"https://login\.tailscale\.com/\S+", line)
+                if m:
+                    subprocess.Popen(["xdg-open", m.group(0)], start_new_session=True)
+            if pr.wait() == 0:
+                notify("xhu Server", "Fjärråtkomst är på – speldatorn når servern även utanför hemmet.")
+        threading.Thread(target=work, daemon=True).start()
+
     r2 = QHBoxLayout()
+    rem_b = QPushButton("Fjärråtkomst")
+    rem_b.setToolTip("Nå servern även utanför hemmet (Tailscale)")
+    rem_b.clicked.connect(do_remote)
+    r2.addWidget(rem_b)
     doc_b = QPushButton("Felsök")
     doc_b.clicked.connect(do_doctor)
     r2.addWidget(doc_b)
