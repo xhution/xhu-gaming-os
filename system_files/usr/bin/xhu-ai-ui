@@ -8,16 +8,11 @@ installed=0
 LOCAL="$HOME/.local/share/applications"
 rm -f "$LOCAL/xhu-ai-start.desktop" "$LOCAL/xhu-ai-stop.desktop"
 
-# --- Skrivbordet: en xhu AI-knapp när AI finns, inga gamla Starta/Stäng av-ikoner
+# --- Skrivbordet: gamla Starta/Stäng av-ikoner bort. Om xhu AI ska ligga på skrivbordet
+#     väljer man i xhu Portal (fliken xhu appar).
 DESK="$(xdg-user-dir DESKTOP 2>/dev/null)"
 [ -z "$DESK" ] || [ "$DESK" = "$HOME" ] && DESK="$HOME/Desktop"
-mkdir -p "$DESK"
 rm -f "$DESK/xhu-ai-start.desktop" "$DESK/xhu-ai-stop.desktop"
-if [ "$installed" = 1 ]; then
-  cp -f /usr/share/applications/xhu-ai.desktop "$DESK/" && chmod +x "$DESK/xhu-ai.desktop"
-else
-  rm -f "$DESK/xhu-ai.desktop"
-fi
 
 # --- Aktivitetsfältet (via Plasma, vänta tills skrivbordet är igång)
 QDBUS=$(command -v qdbus6 || command -v qdbus)
@@ -40,9 +35,6 @@ for (var i = 0; i < ps.length; i++) {
     var list = String(w.readConfig("launchers", "")).split(",").filter(function (x) { return x.trim() !== ""; });
     var before = list.join(",");
     list = list.filter(function (x) { return old.indexOf(x) < 0; });
-    var has = list.indexOf(ai[0]) >= 0;
-    if (want && !has) list = ai.concat(list);
-    if (!want && has) list = list.filter(function (x) { return ai.indexOf(x) < 0; });
     if (list.join(",") === before) continue;
     w.writeConfig("launchers", list.join(","));
   }

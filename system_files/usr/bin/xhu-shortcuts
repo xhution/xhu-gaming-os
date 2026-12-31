@@ -1,0 +1,175 @@
+#!/usr/bin/python3
+"""xhu gaming OS – vilka xhu-appar som ligger på skrivbordet och i aktivitetsfältet.
+
+Alla xhu-appar finns i xhu Portal (fliken xhu appar). Där väljer man för varje app om den
+också ska ligga på skrivbordet eller i aktivitetsfältet. Från början är det bara xhu Portal
+i aktivitetsfältet och inga xhu-appar på skrivbordet.
+
+  xhu-shortcuts apply              ställ in skrivbordet och aktivitetsfältet (körs vid inloggning)
+  xhu-shortcuts list               alla xhu-appar och var de ligger (JSON)
+  xhu-shortcuts set ID desktop 1   lägg ID på skrivbordet (0 = ta bort); taskbar för aktivitetsfältet
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+APPS_DIR = os.environ.get("XHU_APPS_DIR", "/usr/share/applications")
+CONF = os.path.expanduser("~/.config/xhu/shortcuts.json")
+PORTAL = "xhu-portal"
+
+# xhu-apparna i den ordning de visas i Portalen (hjälpgenvägar som Starta/Stäng av AI är inte med)
+APPS = ["xhu-portal", "xhu-klipp", "xhu-live", "xhu-coach", "xhu-game-profiles", "xhu-gaming-mode", "xhu-cs2-server",
+        "xhu-server", "xhu-server-install", "xhu-remote", "xhu-overlay", "xhu-pt", "xhu-ai", "xhu-disks", "xhu-theme",
+        "xhu-updater", "xhu-windows"]
+DEFAULT = {"desktop": [], "taskbar": [PORTAL]}
+
+
+def desktop_dir():
+    try:
+        d = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        d = ""
+    return d if d and d != os.path.expanduser("~") else os.path.expanduser("~/Desktop")
+
+
+def read_entry(app_id):
+    path = os.path.join(APPS_DIR, app_id + ".desktop")
+    info = {"id": app_id, "name": app_id, "desc": "", "icon": "", "exec": ""}
+    try:
+        with open(path, encoding="utf-8") as f:
+            main = True
+            for line in f:
+                line = line.strip()
+                if line.startswith("["):
+                    main = line == "[Desktop Entry]"
+                    continue
+                if not main or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k == "Name":
+                    info["name"] = v
+                elif k == "Comment":
+                    info["desc"] = v
+                elif k == "Icon":
+                    info["icon"] = v
+                elif k == "Exec":
+                    info["exec"] = v
+    except OSError:
+        return None
+    return info
+
+
+def apps():
+    return [a for a in (read_entry(i) for i in APPS) if a]
+
+
+def load():
+    try:
+        with open(CONF, encoding="utf-8") as f:
+            c = json.load(f)
+        c = {"desktop": [x for x in c.get("desktop", []) if isinstance(x, str)],
+             "taskbar": [x for x in c.get("taskbar", []) if isinstance(x, str)]}
+    except (OSError, ValueError):
+        c = {"desktop": list(DEFAULT["desktop"]), "taskbar": list(DEFAULT["taskbar"])}
+    if PORTAL not in c["taskbar"]:
+        c["taskbar"].insert(0, PORTAL)          # Portalen finns alltid i aktivitetsfältet
+    return c
+
+
+def save(c):
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    tmp = CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(c, f, indent=1)
+    os.replace(tmp, CONF)
+
+
+def apply_desktop(c):
+    d = desktop_dir()
+    os.makedirs(d, exist_ok=True)
+    want = set(c["desktop"])
+    for name in os.listdir(d):
+        if name.startswith("xhu-") and name.endswith(".desktop") and name[:-8] not in want:
+            try:
+                os.remove(os.path.join(d, name))
+            except OSError:
+                pass
+    for app_id in c["desktop"]:
+        src = os.path.join(APPS_DIR, app_id + ".desktop")
+        dst = os.path.join(d, app_id + ".desktop")
+        if os.path.exists(src):
+            shutil.copyfile(src, dst)
+            os.chmod(dst, 0o755)
+
+
+def qdbus():
+    return shutil.which("qdbus6") or shutil.which("qdbus")
+
+
+def apply_taskbar(c, wait=True):
+    q = qdbus()
+    if not q:
+        return False
+    for _ in range(30 if wait else 1):
+        if subprocess.run([q, "org.kde.plasmashell", "/PlasmaShell"], capture_output=True).returncode == 0:
+            break
+        time.sleep(1)
+    want = ["applications:%s.desktop" % i for i in c["taskbar"]]
+    js = """
+var want = %s;
+var ps = panels();
+for (var i = 0; i < ps.length; i++) {
+  var ws = ps[i].widgets();
+  for (var j = 0; j < ws.length; j++) {
+    var w = ws[j];
+    if (w.type !== "org.kde.plasma.icontasks" && w.type !== "org.kde.plasma.taskmanager") continue;
+    w.currentConfigGroup = ["General"];
+    var list = String(w.readConfig("launchers", "")).split(",").filter(function (x) { return x.trim() !== ""; });
+    var before = list.join(",");
+    // alla xhu-genvägar bort, sedan de valda in efter de andra programmen
+    list = list.filter(function (x) { return x.indexOf("applications:xhu-") !== 0; }).concat(want);
+    if (list.join(",") !== before) w.writeConfig("launchers", list.join(","));
+  }
+}
+""" % json.dumps(want)
+    r = subprocess.run([q, "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", js], capture_output=True)
+    return r.returncode == 0
+
+
+def main():
+    a = sys.argv[1:] or ["apply"]
+    if a[0] == "apply":
+        c = load()
+        if not os.path.exists(CONF):
+            save(c)
+        apply_desktop(c)
+        apply_taskbar(c)
+        return 0
+    if a[0] == "list":
+        c = load()
+        print(json.dumps([{**x, "desktop": x["id"] in c["desktop"], "taskbar": x["id"] in c["taskbar"], "locked": x["id"] == PORTAL}
+                          for x in apps()], ensure_ascii=False))
+        return 0
+    if a[0] == "set" and len(a) == 4 and a[1] in APPS and a[2] in ("desktop", "taskbar"):
+        c = load()
+        on = a[3] in ("1", "on", "true", "ja")
+        lst = c[a[2]]
+        if a[1] == PORTAL and a[2] == "taskbar":
+            on = True
+        if on and a[1] not in lst:
+            lst.append(a[1])
+        if not on and a[1] in lst:
+            lst.remove(a[1])
+        lst.sort(key=APPS.index)
+        save(c)
+        apply_desktop(c) if a[2] == "desktop" else apply_taskbar(c, wait=False)
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

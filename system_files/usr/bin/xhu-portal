@@ -63,6 +63,10 @@ QMenu::item {{ padding: 8px 14px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {LIME}; color: #0a0a0a; }}
 QPushButton#toggle {{ background: transparent; border: none; color: #a8a8a8; font-size: 13px; text-align: right; }}
 QPushButton:focus {{ outline: none; }}
+QPushButton#pin {{ background: #1b1b1b; color: #9a9a9a; border: 1px solid #2e2e2e; border-radius: 10px;
+    min-height: 34px; padding: 0 12px; font-size: 12px; font-weight: 600; }}
+QPushButton#pin:checked {{ background: #1d2608; color: {LIME}; border-color: {LIME}; }}
+QPushButton#pin:disabled {{ color: {LIME}; border-color: #3a4a10; background: #151c06; }}
 """
 
 REPO = "https://github.com/xhution/xhu-gaming-os"
@@ -264,6 +268,69 @@ class SwitchCard(QFrame):
         self.proc.start(TOGGLE_CMD[0], TOGGLE_CMD[1:] + [self.key, "on" if on else "off"])
 
 
+SHORTCUTS_CMD = os.environ.get("XHU_SHORTCUTS_CMD", "/usr/bin/xhu-shortcuts").split()
+
+
+def app_icon(name):
+    if name and os.path.isabs(name) and os.path.exists(name):
+        return QIcon(name)
+    ic = QIcon.fromTheme(name or "")
+    return ic if not ic.isNull() else QIcon(LOGO)
+
+
+class AppCard(QFrame):
+    """En xhu-app: öppna den, och välj om den också ska ligga på skrivbordet och i aktivitetsfältet."""
+    def __init__(self, app):
+        super().__init__()
+        self.setObjectName("card")
+        self.app = app
+        self.search_text = f"{app['name']} {app['desc']} xhu appar".lower()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 12, 14, 12)
+        lay.setSpacing(14)
+        ico = QLabel()
+        ico.setPixmap(app_icon(app.get("icon")).pixmap(40, 40))
+        ico.setFixedSize(40, 40)
+        lay.addWidget(ico, 0, Qt.AlignmentFlag.AlignVCenter)
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        col.addWidget(label(app["name"], "font-size:15px; font-weight:600;"))
+        if app.get("desc"):
+            col.addWidget(label(app["desc"], "color:#a8a8a8; font-size:13px;", wrap=True))
+        lay.addLayout(col, 1)
+        self.desk = self.pin_button("🖥  Skrivbord", "desktop", app.get("desktop"))
+        self.task = self.pin_button("▁  Aktivitetsfält", "taskbar", app.get("taskbar"))
+        if app.get("locked"):
+            self.task.setEnabled(False)
+            self.task.setToolTip("xhu Portal ligger alltid i aktivitetsfältet")
+        lay.addWidget(self.desk, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self.task, 0, Qt.AlignmentFlag.AlignVCenter)
+        btn = QPushButton("Öppna")
+        btn.setObjectName("run")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ex = re.sub(r"\s%[a-zA-Z]", "", app.get("exec") or "")
+        btn.clicked.connect(lambda: run_script(ex))
+        lay.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def pin_button(self, text, where, on):
+        b = QPushButton(text)
+        b.setObjectName("pin")
+        b.setCheckable(True)
+        b.setChecked(bool(on))
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.setToolTip("Visa appen på skrivbordet" if where == "desktop" else "Visa appen i aktivitetsfältet")
+        b.toggled.connect(lambda v, w=where: QProcess.startDetached(SHORTCUTS_CMD[0], SHORTCUTS_CMD[1:] + ["set", self.app["id"], w, "1" if v else "0"]))
+        return b
+
+
+def load_xhu_apps():
+    try:
+        r = subprocess.run(SHORTCUTS_CMD + ["list"], capture_output=True, text=True, timeout=10)
+        return json.loads(r.stdout or "[]")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
 SWITCHES = [
     ("spelvakt", "Spelvakt", "Känner av när spel startar. Av = ingen automatisk inspelning, klippning eller AI-paus."),
     ("inspelning", "Automatisk inspelning/streaming", "Startar inspelningen eller streamen när ett spel startar."),
@@ -348,7 +415,7 @@ class Portal(QWidget):
         QTimer.singleShot(100, self.refresh_status)
 
         self.switches = [SwitchCard(k, t, d, self) for k, t, d in SWITCHES]
-        sections = [("Spelläge", None), ("Välkommen", [dict(title=t, desc=d, script=s, options=None, status=None) for t, d, s in XHU_WELCOME]),
+        sections = [("xhu appar", "apps"), ("Spelläge", None), ("Välkommen", [dict(title=t, desc=d, script=s, options=None, status=None) for t, d, s in XHU_WELCOME]),
                     ("Hantera xhu", [dict(title=t, desc=d, script=s, options=None, status=None) for t, d, s in XHU_MANAGE])]
         for name, items in load_yafti():
             if name == "Systeminställningar":
@@ -370,7 +437,7 @@ class Portal(QWidget):
             b.clicked.connect(lambda _=False, idx=i: self.stack.setCurrentIndex(idx))
             tabs.addWidget(b)
             self.tab_buttons.append(b)
-            self.stack.addWidget(self.build_page(items) if items is not None else self.build_switch_page())
+            self.stack.addWidget(self.build_apps_page() if items == "apps" else self.build_page(items) if items is not None else self.build_switch_page())
         tabs.addStretch(1)
         self.tab_buttons[0].setChecked(True)
         body.addLayout(tabs)
@@ -438,6 +505,25 @@ class Portal(QWidget):
         for c in self.switches:
             c.set_state(st.get(c.key, {}))
         self.refresh_status()
+
+    def build_apps_page(self):
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.viewport().setObjectName("inner")
+        inner = QWidget()
+        inner.setObjectName("inner")
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(10)
+        lay.addWidget(label("Alla xhu-appar finns här. Välj själv vilka som också ska ligga på skrivbordet eller i aktivitetsfältet.",
+                            "color:#a8a8a8; font-size:13px;", wrap=True))
+        for app in load_xhu_apps():
+            c = AppCard(app)
+            self.cards.append(c)
+            lay.addWidget(c)
+        lay.addStretch(1)
+        area.setWidget(inner)
+        return area
 
     def build_page(self, items):
         area = QScrollArea()

@@ -1,8 +1,3 @@
 #!/bin/bash
-# Skrivbordet: xhu Media (klipp, inspelning och streaming). AI-knappen sköts av xhu-ai-ui.
-DESK="$(xdg-user-dir DESKTOP 2>/dev/null)"
-[ -z "$DESK" ] || [ "$DESK" = "$HOME" ] && DESK="$HOME/Desktop"
-mkdir -p "$DESK"
-rm -f "$DESK/xhu-capture-setup.desktop"      # ersatt av xhu Media
-cp -f /usr/share/applications/xhu-klipp.desktop "$DESK/xhu-klipp.desktop"
-chmod +x "$DESK/xhu-klipp.desktop"
+# Skrivbordet och aktivitetsfältet: bara de xhu-appar man valt i xhu Portal (fliken xhu appar)
+exec /usr/bin/xhu-shortcuts apply
