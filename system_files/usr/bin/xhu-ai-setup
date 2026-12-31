@@ -23,7 +23,7 @@ fail() { echo "@@ERROR $*"; exit 1; }
 STATE="$HOME/.config/xhu"
 mkdir -p "$STATE"
 # Var AI:n (modellerna och chatten) ligger. Kan väljas i guiden; sparas i ~/.config/xhu/ai-dir
-OLD_DATA="$(cat "$STATE/ai-dir" 2>/dev/null)"; OLD_DATA="${OLD_DATA:-$HOME/.local/share/xhu-ai}"
+OLD_DATA="$(cat "$STATE/ai-dir" 2>/dev/null || true)"; OLD_DATA="${OLD_DATA:-$HOME/.local/share/xhu-ai}"
 DATA="${XHU_AI_DIR:-$OLD_DATA}"
 DATA="${DATA%/}"
 case "$(findmnt -no FSTYPE -T "$(dirname "$DATA")" 2>/dev/null)" in

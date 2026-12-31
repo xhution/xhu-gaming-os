@@ -825,7 +825,9 @@ class Installer(QWidget):
             if self.current:
                 self.set_step_state(self.current, "error")
             self.title3.setText("Något gick fel")
-            msg = getattr(self, "error_text", "") or "Installationen avbröts."
+            msg = getattr(self, "error_text", "") or (f"Installationen avbröts (felkod {code})." if code else "Installationen avbröts.")
+            if not self.log.toPlainText().strip():
+                self.log.appendPlainText(f"Installationsmotorn ({ENGINE}) slutade utan att skriva något, felkod {code}.")
             self.text3.setText(msg + "\n\nDu kan prova igen senare med: ujust xhu-ai")
             self.now_bar.setRange(0, 1)
             self.now_bar.setValue(0)
