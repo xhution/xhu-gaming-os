@@ -22,7 +22,7 @@ PORTAL = "xhu-portal"
 
 # xhu-apparna i den ordning de visas i Portalen (hjälpgenvägar som Starta/Stäng av AI är inte med)
 APPS = ["xhu-portal", "xhu-klipp", "xhu-live", "xhu-coach", "xhu-game-profiles", "xhu-gaming-mode", "xhu-cs2-server",
-        "xhu-server", "xhu-server-install", "xhu-remote", "xhu-overlay", "xhu-pt", "xhu-ai", "xhu-disks", "xhu-theme",
+        "xhu-server", "xhu-filer", "xhu-server-install", "xhu-remote", "xhu-overlay", "xhu-pt", "xhu-ai", "xhu-disks", "xhu-theme",
         "xhu-updater", "xhu-windows"]
 DEFAULT = {"desktop": [], "taskbar": [PORTAL]}
 

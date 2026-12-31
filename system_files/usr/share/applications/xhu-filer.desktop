@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=xhu gaming server Filer
+GenericName=Filer på servern
+Comment=Utforskare för allt som delas på din xhu gaming server – hemma och över internet
+Exec=/usr/bin/xhu-filer
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileManager;
+StartupWMClass=xhu-filer
+Keywords=xhu;server;filer;utforskare;

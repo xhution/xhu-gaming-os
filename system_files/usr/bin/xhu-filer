@@ -1,0 +1,49 @@
+#!/usr/bin/python3
+"""xhu gaming server Filer – utforskaren för allt som delas på servern, i ett eget fönster.
+
+Använder samma parning som xhu Server (adress och nyckel i ~/.config/xhu/server.json). Fungerar hemma,
+via Tailscale och via serverns egna adress, eftersom xhu Server alltid håller adressen aktuell."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import urllib.parse
+
+CONF = os.path.expanduser("~/.config/xhu/server.json")
+APP_BROWSERS = [  # Chromium-baserade webbläsare kan öppna sidan som en egen app (utan flikar och adressfält)
+    ["flatpak", "run", "com.google.Chrome"], ["flatpak", "run", "com.brave.Browser"], ["flatpak", "run", "org.chromium.Chromium"],
+    ["flatpak", "run", "com.microsoft.Edge"], ["flatpak", "run", "io.github.ungoogled_software.ungoogled_chromium"],
+    ["google-chrome"], ["chromium"], ["chromium-browser"], ["brave-browser"],
+]
+
+
+def have(cmd):
+    if cmd[0] == "flatpak":
+        if not shutil.which("flatpak"):
+            return False
+        return subprocess.run(["flatpak", "info", cmd[2]], capture_output=True).returncode == 0
+    return bool(shutil.which(cmd[0]))
+
+
+def main():
+    try:
+        cfg = json.load(open(CONF, encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    if not cfg.get("url") or not cfg.get("token"):
+        subprocess.Popen(["notify-send", "-a", "xhu Filer", "-i", "xhu-portal", "xhu gaming server Filer",
+                          "Para ihop datorn med din xhu gaming server först – xhu Server öppnas nu."])
+        os.execvp("/usr/bin/xhu-server", ["/usr/bin/xhu-server"])
+    path = sys.argv[1] if len(sys.argv) > 1 else "/"
+    url = cfg["url"].rstrip("/") + "/filer#t=" + urllib.parse.quote(cfg["token"], safe="") + "&" + urllib.parse.quote(path, safe="")
+    for b in APP_BROWSERS:
+        if have(b):
+            subprocess.Popen(b + ["--app=" + url, "--class=xhu-filer"], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+    subprocess.Popen(["xdg-open", url], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    main()
