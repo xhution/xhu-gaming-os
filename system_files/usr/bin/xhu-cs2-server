@@ -263,6 +263,127 @@ def connect_line(c, ip=None):
 
 # ------------------------------------------------------------------ fönster
 
+# ---------- befintlig server: RCON och serverinfo ----------
+REMOTES = os.path.join(HOME, ".config/xhu/cs2-remotes.json")
+GAME_MODES = {  # byt läge på en befintlig server: game_type/game_mode + karta laddas om
+    "Competitive": (0, 1), "Casual": (0, 0), "Wingman": (0, 2), "Deathmatch": (1, 2), "Arms Race": (1, 0)}
+
+
+def remotes_load():
+    try:
+        return json.load(open(REMOTES, encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def remotes_save(lst):
+    os.makedirs(os.path.dirname(REMOTES), exist_ok=True)
+    tmp = REMOTES + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(lst, f, indent=1)
+    os.replace(tmp, REMOTES)
+
+
+def split_addr(addr, port=27015):
+    addr = addr.strip()
+    if addr.startswith("["):
+        h, _, rest = addr[1:].partition("]")
+        return h, int(rest.lstrip(":") or port)
+    if addr.count(":") == 1:
+        h, p = addr.split(":")
+        return h, int(p or port)
+    return addr, port
+
+
+class Rcon:
+    """Source RCON (TCP): logga in med RCON-lösenordet och skicka konsolkommandon."""
+    def __init__(self, host, port, password, timeout=6):
+        import struct
+        self.struct = struct
+        self.s = socket.create_connection((host, port), timeout=timeout)
+        self.id = 0
+        self.send(3, password)
+        while True:
+            rid, typ, _ = self.read()
+            if typ == 2:
+                if rid == -1:
+                    self.close()
+                    raise PermissionError("Fel RCON-lösenord.")
+                break
+
+    def send(self, typ, body):
+        self.id += 1
+        data = self.struct.pack("<ii", self.id, typ) + body.encode("utf-8") + b"\x00\x00"
+        self.s.sendall(self.struct.pack("<i", len(data)) + data)
+        return self.id
+
+    def recvn(self, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = self.s.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("Servern stängde anslutningen.")
+            buf += chunk
+        return buf
+
+    def read(self):
+        (n,) = self.struct.unpack("<i", self.recvn(4))
+        data = self.recvn(n)
+        rid, typ = self.struct.unpack("<ii", data[:8])
+        return rid, typ, data[8:-2].decode("utf-8", "replace")
+
+    def cmd(self, command):
+        want = self.send(2, command)
+        out = []
+        self.s.settimeout(1.2)
+        try:
+            while True:
+                rid, typ, body = self.read()
+                if rid == want:
+                    out.append(body)
+                    if len(body) < 3800:
+                        break
+        except socket.timeout:
+            pass
+        finally:
+            self.s.settimeout(6)
+        return "".join(out).strip()
+
+    def close(self):
+        try:
+            self.s.close()
+        except OSError:
+            pass
+
+
+def a2s_info(host, port, timeout=2.5):
+    """Serverns namn, karta och antal spelare (samma fråga som serverlistan i spelet)."""
+    import struct
+    req = b"\xff\xff\xff\xffTSource Engine Query\x00"
+    s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        s.sendto(req, (host, port))
+        data, _ = s.recvfrom(1400)
+        if data[4:5] == b"A":            # utmaning – skicka igen med den
+            s.sendto(req + data[5:9], (host, port))
+            data, _ = s.recvfrom(1400)
+        if data[4:5] != b"I":
+            return None
+        d = data[6:]
+        parts = []
+        for _ in range(4):
+            i = d.index(b"\x00")
+            parts.append(d[:i].decode("utf-8", "replace"))
+            d = d[i + 1:]
+        _appid, players, maxp, bots = struct.unpack("<hBBB", d[:5])
+        return {"name": parts[0], "map": parts[1], "players": players, "max": maxp, "bots": bots}
+    except (OSError, ValueError, struct.error):
+        return None
+    finally:
+        s.close()
+
+
 def gui():
     from PyQt6.QtCore import Qt, QTimer
     from PyQt6.QtGui import QGuiApplication, QPixmap
@@ -298,6 +419,202 @@ def gui():
         box.addWidget(lbl(title, "color:#8a8a8a; font-size:11px; font-weight:700; letter-spacing:1px;"))
         box.addWidget(w)
         return box
+
+    class RemoteWin(QWidget):
+        """Styr en befintlig CS2-server med RCON: byt karta och läge, starta om, bottar, säg något, valfria kommandon."""
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("xhu CS2 – befintlig server")
+            self.resize(900, 760)
+            self.rc = None
+            self.saved = remotes_load()
+            v = QVBoxLayout(self)
+            v.setContentsMargins(22, 16, 22, 16)
+            v.setSpacing(12)
+            v.addWidget(lbl("BEFINTLIG SERVER (RCON)", "font-size:16px; font-weight:800; letter-spacing:1px;"))
+            v.addWidget(lbl("Skriv in serverns adress och RCON-lösenord – samma som du ställt in på servern "
+                            "(på xhu gaming server: CS2-server → Inställningar → RCON).", "color:#8a8a8a; font-size:12px;"))
+            box = QFrame(); box.setObjectName("box")
+            g = QGridLayout(box); g.setContentsMargins(18, 14, 18, 14); g.setHorizontalSpacing(14); g.setVerticalSpacing(10)
+            self.pick = QComboBox(); self.pick.addItem("Ny server …")
+            for r in self.saved:
+                self.pick.addItem(r.get("label") or r["addr"])
+            self.pick.currentIndexChanged.connect(self.pick_saved)
+            self.addr = QLineEdit(); self.addr.setPlaceholderText("t.ex. 192.168.0.122:27015")
+            self.rpw = QLineEdit(); self.rpw.setEchoMode(QLineEdit.EchoMode.Password); self.rpw.setPlaceholderText("RCON-lösenord")
+            self.spw = QLineEdit(); self.spw.setPlaceholderText("serverlösenord (för att ansluta i spelet, valfritt)")
+            self.remember = QCheckBox("Kom ihåg servern på den här datorn")
+            self.remember.setChecked(True)
+            g.addLayout(field("SPARADE", self.pick), 0, 0)
+            g.addLayout(field("ADRESS (IP:PORT)", self.addr), 0, 1)
+            g.addLayout(field("RCON-LÖSENORD", self.rpw), 0, 2)
+            g.addLayout(field("SERVERLÖSENORD", self.spw), 1, 0, 1, 2)
+            cb = QHBoxLayout()
+            self.go = QPushButton("Anslut"); self.go.setObjectName("primary"); self.go.clicked.connect(self.do_connect)
+            self.forget = QPushButton("Glöm"); self.forget.clicked.connect(self.do_forget)
+            cb.addWidget(self.remember); cb.addStretch(1); cb.addWidget(self.forget); cb.addWidget(self.go)
+            g.addLayout(cb, 1, 2)
+            v.addWidget(box)
+
+            self.info = lbl("Inte ansluten.", "font-weight:700;")
+            v.addWidget(self.info)
+
+            act = QFrame(); act.setObjectName("box")
+            a = QGridLayout(act); a.setContentsMargins(18, 14, 18, 14); a.setHorizontalSpacing(10); a.setVerticalSpacing(10)
+            self.map = QComboBox(); self.map.setEditable(True); self.map.addItems(MAPS)
+            self.ws = QLineEdit(); self.ws.setPlaceholderText("Workshop-ID (valfritt), t.ex. 3084291314")
+            mb = QPushButton("Byt karta"); mb.setObjectName("primary"); mb.clicked.connect(self.change_map)
+            self.gm = QComboBox(); self.gm.addItems(list(GAME_MODES))
+            gb = QPushButton("Byt läge"); gb.clicked.connect(self.change_mode)
+            a.addLayout(field("KARTA", self.map), 0, 0); a.addLayout(field("ELLER WORKSHOP-KARTA", self.ws), 0, 1)
+            a.addWidget(mb, 0, 2, Qt.AlignmentFlag.AlignBottom)
+            a.addLayout(field("LÄGE", self.gm), 1, 0); a.addWidget(gb, 1, 2, Qt.AlignmentFlag.AlignBottom)
+            quick = QHBoxLayout()
+            for t, c in [("Starta om rundan", "mp_restartgame 1"), ("Avsluta warmup", "mp_warmup_end"), ("Lägg till bot", "bot_add"),
+                         ("Sparka bottar", "bot_kick"), ("Spelare", "status"), ("Paus", "mp_pause_match"), ("Fortsätt", "mp_unpause_match")]:
+                b = QPushButton(t); b.clicked.connect(lambda _=False, c=c: self.run(c)); quick.addWidget(b)
+            a.addLayout(quick, 2, 0, 1, 3)
+            say = QHBoxLayout()
+            self.say = QLineEdit(); self.say.setPlaceholderText("Skriv till alla på servern …")
+            self.say.returnPressed.connect(lambda: self.say.text() and (self.run("say " + self.say.text()), self.say.clear()))
+            sb = QPushButton("Säg"); sb.clicked.connect(lambda: self.say.text() and (self.run("say " + self.say.text()), self.say.clear()))
+            join = QPushButton("Anslut i spelet"); join.clicked.connect(self.join_game)
+            say.addWidget(self.say, 1); say.addWidget(sb); say.addWidget(join)
+            a.addLayout(say, 3, 0, 1, 3)
+            v.addWidget(act)
+            self.out = QPlainTextEdit(); self.out.setReadOnly(True)
+            self.out.setPlaceholderText("Svar från servern visas här.")
+            v.addWidget(self.out, 1)
+            cl = QHBoxLayout()
+            self.cmdline = QLineEdit(); self.cmdline.setPlaceholderText("Valfritt konsolkommando, t.ex. sv_cheats 1  (Enter skickar)")
+            self.cmdline.returnPressed.connect(self.send_line)
+            send = QPushButton("Skicka"); send.clicked.connect(self.send_line)
+            cl.addWidget(self.cmdline, 1); cl.addWidget(send)
+            v.addLayout(cl)
+            self.acts = [act, self.cmdline, send]
+            for w in self.acts:
+                w.setEnabled(False)
+            self.t = QTimer(self); self.t.timeout.connect(self.poll); self.t.start(5000)
+            if self.saved:
+                self.pick.setCurrentIndex(1)
+
+        def pick_saved(self, i):
+            if i <= 0:
+                self.addr.clear(); self.rpw.clear(); self.spw.clear(); return
+            r = self.saved[i - 1]
+            self.addr.setText(r.get("addr", "")); self.rpw.setText(r.get("rcon", "")); self.spw.setText(r.get("pw", ""))
+
+        def target(self):
+            return split_addr(self.addr.text() or "")
+
+        def do_connect(self):
+            try:
+                host, port = self.target()
+                if not host:
+                    raise ValueError("Skriv in serverns adress.")
+                if self.rc:
+                    self.rc.close()
+                self.rc = Rcon(host, port, self.rpw.text())
+            except (OSError, ValueError, PermissionError, ConnectionError) as e:
+                self.rc = None
+                msg = str(e)
+                if isinstance(e, ConnectionRefusedError):
+                    msg = "Servern svarar inte på RCON (är den igång och är porten rätt?)."
+                elif isinstance(e, socket.timeout):
+                    msg = "Ingen kontakt med servern – kontrollera adressen."
+                self.info.setText(f"<span style='color:#ff8080'>✗ {msg}</span>")
+                for w in self.acts:
+                    w.setEnabled(False)
+                return
+            for w in self.acts:
+                w.setEnabled(True)
+            if self.remember.isChecked():
+                addr = self.addr.text().strip()
+                self.saved = [r for r in self.saved if r.get("addr") != addr]
+                self.saved.insert(0, {"addr": addr, "rcon": self.rpw.text(), "pw": self.spw.text(), "label": addr})
+                remotes_save(self.saved[:10])
+            self.out.appendPlainText("✓ Ansluten med RCON.")
+            self.poll()
+
+        def do_forget(self):
+            addr = self.addr.text().strip()
+            self.saved = [r for r in self.saved if r.get("addr") != addr]
+            remotes_save(self.saved)
+            i = self.pick.findText(addr)
+            if i > 0:
+                self.pick.removeItem(i)
+
+        def run(self, command):
+            if not self.rc:
+                return ""
+            try:
+                res = self.rc.cmd(command)
+            except (OSError, ConnectionError):
+                try:                       # anslutningen kan ha stängts när kartan byttes – logga in igen
+                    host, port = self.target()
+                    self.rc = Rcon(host, port, self.rpw.text())
+                    res = self.rc.cmd(command)
+                except (OSError, ConnectionError, PermissionError) as e:
+                    self.out.appendPlainText(f"✗ {command}: {e}")
+                    return ""
+            self.out.appendPlainText(f"> {command}" + (f"\n{res}" if res else ""))
+            return res
+
+        def send_line(self):
+            c = self.cmdline.text().strip()
+            if c:
+                self.run(c)
+                self.cmdline.clear()
+
+        def change_map(self):
+            ws = "".join(ch for ch in self.ws.text() if ch.isdigit())
+            if ws:
+                self.run(f"host_workshop_map {ws}")
+            else:
+                m = self.map.currentText().strip()
+                if m:
+                    self.run(f"changelevel {m}")
+            QTimer.singleShot(8000, self.poll)
+
+        def change_mode(self):
+            gt, gmode = GAME_MODES[self.gm.currentText()]
+            self.run(f"game_type {gt}")
+            self.run(f"game_mode {gmode}")
+            cur = (self.last or {}).get("map") or self.map.currentText()
+            self.run(f"changelevel {cur}")
+            QTimer.singleShot(8000, self.poll)
+
+        last = None
+
+        def poll(self):
+            if not self.addr.text().strip():
+                return
+            try:
+                host, port = self.target()
+            except ValueError:
+                return
+            i = a2s_info(host, port)
+            self.last = i
+            if i:
+                self.info.setText(f"<span style='color:{LIME}'>●</span> {html_escape(i['name'])} · <b>{html_escape(i['map'])}</b> · "
+                                  f"{i['players']}/{i['max']} spelare" + (f" ({i['bots']} bottar)" if i['bots'] else "") +
+                                  ("" if self.rc else " · <span style='color:#aaa'>RCON inte ansluten</span>"))
+            elif self.rc:
+                self.info.setText("<span style='color:#ffd060'>●</span> Ansluten med RCON – servern byter karta eller svarar inte på serverlistan just nu.")
+
+        def join_game(self):
+            host, port = self.target()
+            url = f"steam://connect/{host}:{port}" + (f"/{self.spw.text()}" if self.spw.text() else "")
+            subprocess.Popen(["xdg-open", url], start_new_session=True)
+
+        def closeEvent(self, ev):
+            if self.rc:
+                self.rc.close()
+            super().closeEvent(ev)
+
+    def html_escape(t):
+        import html
+        return html.escape(str(t))
 
     class Win(QWidget):
         def __init__(self):
@@ -425,7 +742,11 @@ def gui():
             self.start_btn.setObjectName("primary")
             self.start_btn.clicked.connect(self.do_start)
             self.status = lbl("", "color:#8a8a8a;")
+            rem = QPushButton("Befintlig server (RCON) …")
+            rem.setToolTip("Styr en server som redan finns, t.ex. din xhu gaming server: byt karta och läge, skicka kommandon")
+            rem.clicked.connect(self.open_remote)
             row.addWidget(fw)
+            row.addWidget(rem)
             row.addWidget(self.status, 1)
             row.addWidget(self.stop_btn)
             row.addWidget(self.start_btn)
@@ -438,6 +759,10 @@ def gui():
             self.timer.timeout.connect(self.refresh)
             self.timer.start(3000)
             self.refresh()
+
+        def open_remote(self):
+            self.remote = RemoteWin()
+            self.remote.show()
 
         def _wrap(self, layout):
             w = QWidget()
@@ -588,6 +913,12 @@ def main():
         r = start(c)
         print(r.stdout or r.stderr)
         sys.exit(r.returncode)
+    if a[:1] == ["rcon"] and len(a) >= 4:   # xhu-cs2-server rcon 192.168.0.122:27015 LÖSENORD changelevel de_dust2
+        host, port = split_addr(a[1])
+        r = Rcon(host, port, a[2])
+        print(r.cmd(" ".join(a[3:])))
+        r.close()
+        return
     if a[:1] == ["stop"]:
         sys.exit(stop().returncode)
     if a[:1] == ["status"]:
