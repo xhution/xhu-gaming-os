@@ -39,6 +39,7 @@ function Mount-Esp {
 }
 
 if ($Install) {
+  trap { Write-Host "  Fel: $_" -ForegroundColor Red; Log "Install: $_"; exit 1 }
   Write-Host ''
   Write-Host '  XHU BRYGGA  -  Windows-halvan av xhu gaming OS' -ForegroundColor Green
   Write-Host ''
@@ -55,8 +56,12 @@ if ($Install) {
   } else {
     Write-Host '  Flera Linux-poster hittades:'
     for ($i = 0; $i -lt $hits.Count; $i++) { Write-Host "   [$($i + 1)] $($hits[$i].Name)  $($hits[$i].Guid)" }
-    $n = [int](Read-Host '  Vilken är xhu gaming OS? Skriv siffran')
-    $guid = $hits[[math]::Max(0, $n - 1)].Guid
+    $n = 0
+    while ($n -lt 1 -or $n -gt $hits.Count) {
+      $svar = Read-Host "  Vilken är xhu gaming OS? Skriv en siffra 1-$($hits.Count)"
+      [void][int]::TryParse($svar, [ref]$n)
+    }
+    $guid = $hits[$n - 1].Guid
   }
   @{ linuxGuid = $guid } | ConvertTo-Json | Set-Content -Path $Cfg -Encoding UTF8
   $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
