@@ -130,7 +130,8 @@ for (var i = 0; i < ps.length; i++) {
     var list = String(w.readConfig("launchers", "")).split(",").filter(function (x) { return x.trim() !== ""; });
     var before = list.join(",");
     // alla xhu-genvägar bort, sedan de valda in efter de andra programmen
-    list = list.filter(function (x) { return x.indexOf("applications:xhu-") !== 0; }).concat(want);
+    // (oavsett hur Plasma sparat dem: applications:xhu-ai.desktop eller file:///…/xhu-ai.desktop)
+    list = list.filter(function (x) { return !/(^applications:|[/])xhu-[^/]*[.]desktop$/.test(x.trim()); }).concat(want);
     if (list.join(",") !== before) w.writeConfig("launchers", list.join(","));
   }
 }
@@ -147,6 +148,10 @@ def main():
             save(c)
         apply_desktop(c)
         apply_taskbar(c)
+        # en gång till en stund efter inloggningen – andra program kan ha lagt till ikoner under tiden
+        if len(a) == 1 and os.environ.get("XHU_SHORTCUTS_AGAIN", "1") == "1":
+            time.sleep(20)
+            apply_taskbar(c, wait=False)
         return 0
     if a[0] == "list":
         c = load()
